@@ -39,3 +39,9 @@ const char* apiName();
 const char* apiUnit();
 const char* apiUrl();
 UBaseType_t netStackFree();                    // залишок стеку задачі запитів, байт
+
+// ----- Додано в роботі №3 -----
+void        netSetLink(bool on);               // false — «вимкнули роутер»: відключитися і не пробувати
+bool        netLinkEnabled();
+void        netSetApiPeriod(uint32_t s);       // період запиту до джерела даних (config api_s)
+uint32_t    netApiPeriod();

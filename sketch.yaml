@@ -2,6 +2,7 @@
 #   *-wokwi — для симулятора Wokwi, без суфікса — для реальної плати.
 #   PartitionScheme=no_ota — 2 МБ під програму і 2 МБ під файлову систему:
 #   прошивка з мережею, дисплеєм і TLS уже не вміщується у стандартні 1,2 МБ.
+#   Робота №3 додала PubSubClient (MQTT).
 profiles:
   s2-wokwi:
     notes: Wemos S2 Mini у Wokwi (Serial через UART0)
@@ -20,6 +21,7 @@ profiles:
       - Adafruit Unified Sensor (1.1.15)
       - OneWire (2.3.8)
       - DallasTemperature (4.0.6)
+      - PubSubClient (2.8)
   s2:
     notes: Wemos S2 Mini, реальна плата (Serial через USB)
     fqbn: esp32:esp32:lolin_s2_mini:PartitionScheme=no_ota
@@ -37,6 +39,7 @@ profiles:
       - Adafruit Unified Sensor (1.1.15)
       - OneWire (2.3.8)
       - DallasTemperature (4.0.6)
+      - PubSubClient (2.8)
   c3-wokwi:
     notes: ESP32-C3 Super Mini у Wokwi (Serial через USB Serial/JTAG)
     fqbn: esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=no_ota
@@ -54,6 +57,7 @@ profiles:
       - Adafruit Unified Sensor (1.1.15)
       - OneWire (2.3.8)
       - DallasTemperature (4.0.6)
+      - PubSubClient (2.8)
   c3:
     notes: ESP32-C3 Super Mini, реальна плата
     fqbn: esp32:esp32:nologo_esp32c3_super_mini:PartitionScheme=no_ota
@@ -71,4 +75,5 @@ profiles:
       - Adafruit Unified Sensor (1.1.15)
       - OneWire (2.3.8)
       - DallasTemperature (4.0.6)
+      - PubSubClient (2.8)
 default_profile: s2-wokwi

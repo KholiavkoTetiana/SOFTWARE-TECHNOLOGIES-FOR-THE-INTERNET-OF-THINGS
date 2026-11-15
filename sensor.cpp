@@ -30,6 +30,7 @@ static bool valid = false;
 static uint32_t errors = 0;
 static uint32_t lastRead = 0;
 
+
 #if SENSOR_TYPE == 3 || SENSOR_TYPE == 4
 // Напруга на аналоговому вході, В. У симуляторі АЦП ідеально лінійний,
 // тому переводимо код напряму. На реальній платі треба analogReadMilliVolts().
@@ -40,9 +41,8 @@ static float analogVolts() {
 static float dividerResistance() {
   float u = analogVolts();
   if (u <= 0.01f || u >= ADC_VREF - 0.01f) return NAN;   // обрив або коротке замикання
-// TODO (Л2, завдання 4): виразіть опір датчика через виміряну напругу
+  // TODO (Л2, завдання 4): виразіть опір датчика через виміряну напругу
   //   (формула дільника — п. 2.1.5 методички).
-  
   float r = R_SERIES * u / (ADC_VREF - u);
   return r;
 }
@@ -103,10 +103,10 @@ void sensorUpdate(uint32_t now) {
     } else {
       float t25_kelvin = 298.15f;
       float t_kelvin = 1.0f / (1.0f / t25_kelvin + log(r / NTC_R25) / NTC_BETA);
-      v = t_kelvin - 273.15f; // Переводимо назад у Цельсії
+      v = t_kelvin - 273.15f;
     }
   #elif SENSOR_TYPE == 4
-    // R = R10 * (E / 10)^(-gamma), отже E = 10 * (R10 / R)^(1/gamma).
+    // Характеристика фоторезистора (п. 2.1.5): R = R10·(E/10)^(−gamma).
     float r = dividerResistance();
     v = isnan(r) ? NAN : 10.0f * powf(LDR_R10 / r, 1.0f / LDR_GAMMA);
   #else
@@ -153,4 +153,3 @@ const char* sensorPart() {
   return "DS18B20";
 #endif
 }
-  // TODO (Л2, завдання 4): виразіть опір датчика через виміряну напругу

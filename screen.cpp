@@ -20,7 +20,12 @@
   #error "DISPLAY_TYPE має бути 1..3"
 #endif
 
-static const uint8_t PAGES = 3;
+// TODO (Л3, завдання 4): сторінка 4 — стан автомата і зв'язку з брокером (п. 3.2.2 методички):
+//   OLED — стан MQTT, назва сценарію, стан автомата великим шрифтом, скільки секунд до переходу;
+//   LCD  — стан автомата і "MQTT"/"----" у першому рядку, "left Ns" (або SAFE / FROZEN) у другому;
+//   TM1637 — номер стану, двокрапка, секунди до переходу; риска в другому розряді, якщо немає MQTT.
+//   Дані — у полях UiData з позначкою «робота №3» (screen.h).
+static const uint8_t PAGES = 4;
 static const uint32_t REDRAW_MS = 250;   // частіше перемальовувати немає сенсу
 
 static bool ready = false;
@@ -64,78 +69,44 @@ static void formatApi(const UiData& d, char* buf, size_t len) {
 //   3 — назва джерела, значення (через formatApi), одиниця і вік даних у секундах.
 // Пам'ятайте: спершу малюємо в буфер, потім один раз викликаємо display().
 static void draw(uint8_t p, const UiData& d) {
+  char buf[24];
   oled.clearDisplay();
   oled.setTextColor(SSD1306_WHITE);
-
-  // --- Спільний заголовок ---
   oled.setTextSize(1);
   oled.setCursor(0, 0);
-  // Виводимо плату (S2) ліворуч і годинник праворуч.
-  // 128 (ширина) - 48 (ширина "HH:MM:SS" - 8 символів * 6 пікселів) = 80 - координата для годинника
   oled.printf("PTIR %-2s", d.board);
   oled.setCursor(80, 0);
   oled.print(d.clock);
-
-  // Лінія під заголовком
   oled.drawLine(0, 10, 128, 10, SSD1306_WHITE);
-
-  // --- Вміст сторінки ---
   oled.setCursor(0, 15);
   switch (p) {
-    case 1: {
-      // Сторінка 1: Датчик
-      oled.setTextSize(1);
-      oled.printf("Sensor: %s\n", d.sensorName);
-
+    case 1:
+      oled.printf("Sensor: %s\r\n", d.sensorName);
       oled.setTextSize(2);
       oled.setCursor(0, 32);
-      if (d.sensorOk) {
-        oled.printf("%.1f %s", d.sensorValue, d.sensorUnit);
-      } else {
-        oled.printf("-- %s", d.sensorUnit);
-      }
+      if (d.sensorOk) oled.printf("%.1f %s", d.sensorValue, d.sensorUnit);
+      else            oled.printf("-- %s", d.sensorUnit);
       break;
-    }
-
-    case 2: {
-      // Сторінка 2: Мережа
-      oled.setTextSize(1);
-      oled.setCursor(0, 15);
-      oled.printf("Net: %s\n", d.online ? d.ssid : d.netState);
+    case 2:
+      oled.printf("Net: %s\r\n", d.online ? d.ssid : d.netState);
       oled.setCursor(0, 30);
-      oled.printf("IP: %s\n", d.ip);
+      oled.printf("IP: %s\r\n", d.ip);
       oled.setCursor(0, 45);
-      oled.printf("RSSI: %d dBm\n", d.rssi);
+      oled.printf("RSSI: %d dBm\r\n", d.rssi);
       break;
-    }
-
-    case 3: {
-      // Сторінка 3: Дані з інтернету
-      oled.setTextSize(1);
+    case 3:
       oled.println(d.apiName);
-
       oled.setTextSize(2);
       oled.setCursor(0, 30);
-      char valBuf[16];
-      formatApi(d, valBuf, sizeof(valBuf));
-      oled.printf("%s ", valBuf);
-
+      formatApi(d, buf, sizeof(buf));
+      oled.printf("%s ", buf);
       oled.setTextSize(1);
       oled.print(d.apiUnit);
-
       oled.setCursor(0, 52);
-      if (d.apiValid) {
-        // Використовуємо вже готове поле з віком у секундах
-        oled.printf("Age: %lu s", (unsigned long)d.apiAgeS);
-      } else {
-        // Якщо ще немає даних, можна показати помилку або статус
-        oled.print("No data yet");
-      }
+      if (d.apiValid) oled.printf("Age: %lu s", (unsigned long)d.apiAgeS);
+      else            oled.print("No data yet");
       break;
-    }
   }
-
-  // Відправляємо на екран
   oled.display();
 }
 #endif
@@ -153,15 +124,16 @@ static void line(uint8_t row, const char* text) {
 //   Рядок доповнюйте пробілами до кінця (функція line), інакше на екрані
 //   залишиться «хвіст» від попереднього, довшого напису.
 static void draw(uint8_t p, const UiData& d) {
-  char a[24], b[24], valueBuf[16];
+  char a[24], b[24];
   if (p == 1) {
     snprintf(a, sizeof(a), "Sensor %s", d.sensorName);
     if (d.sensorOk) snprintf(b, sizeof(b), "%.1f%s", d.sensorValue, d.sensorUnit);
-    else           snprintf(b, sizeof(b), "--%s", d.sensorUnit);
+    else            snprintf(b, sizeof(b), "--%s", d.sensorUnit);
   } else if (p == 2) {
     snprintf(a, sizeof(a), "%s %s", d.netState, d.ip);
     snprintf(b, sizeof(b), "%s %d", d.clock, d.rssi);
-  } else {
+  } else if (p == 3) {
+    char valueBuf[16];
     formatApi(d, valueBuf, sizeof(valueBuf));
     snprintf(a, sizeof(a), "%.16s", d.apiName);
     snprintf(b, sizeof(b), "%s%s %lus", valueBuf, d.apiUnit, (unsigned long)d.apiAgeS);
@@ -188,7 +160,7 @@ static void draw(uint8_t p, const UiData& d) {
     int hhmm = (d.timeOk && d.clock[0] != '-') ? atoi(d.clock) * 100 + atoi(d.clock + 3) : -1;
     if (hhmm < 0) seg.setSegments(DASHES);
     else seg.showNumberDecEx(hhmm, 0b01000000, true);
-  } else showValue(d.apiValue, d.apiOk || d.apiValid);
+  }   else if (p == 3) showValue(d.apiValue, d.apiOk || d.apiValid);
 }
 #endif
 

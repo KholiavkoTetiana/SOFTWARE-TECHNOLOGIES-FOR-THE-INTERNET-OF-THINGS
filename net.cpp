@@ -53,6 +53,8 @@ static SemaphoreHandle_t apiMutex = nullptr;
 static ApiResult api = {};
 static uint32_t lastFetchMs = 0;
 static uint32_t ntpStartedAt = 0;
+static uint32_t apiPeriodMs = (uint32_t)API_PERIOD_S * 1000;
+static bool linkEnabled = true;
 // volatile: прапорець пише loop(), а скидає задача fetch
 static volatile bool fetchBusy = false;
 
@@ -81,15 +83,15 @@ static void doFetch() {
   http.setTimeout(8000);
   http.setUserAgent("ptir-" STUDENT_PREFIX);
 
-static int fetchCount = 0;
-fetchCount++;
+  static int fetchCount = 0;
+  fetchCount++;
 
 // Непарні запити правильні, парні — помилкові.
-const char* currentLink = (fetchCount % 2 == 0)
-                            ? "https://api.kraken.com/0/BROKEN"
-                            : API_LINK;
+  const char* currentLink = (fetchCount % 2 == 0)
+                              ? "https://api.kraken.com/0/BROKEN"
+                              : API_LINK;
 
-if (!http.begin(client, currentLink)) {
+  if (!http.begin(client, currentLink)) {
     snprintf(r.error, sizeof(r.error), "begin failed");
     r.httpCode = 0;
   } else {
@@ -167,73 +169,57 @@ void netUpdate(uint32_t now) {
       WiFi.begin(WIFI_SSID, WIFI_PASS);
       state = NetState::CONNECTING;
       stateSince = now;
-      Serial.printf("WIFI: CONNECTING ssid=%s\n", WIFI_SSID);
+      Serial.printf("[L2] WIFI: CONNECTING ssid=%s\r\n", WIFI_SSID);
       break;
 
     case NetState::CONNECTING:
       if (WiFi.status() == WL_CONNECTED) {
-        // Успішно підключились
         uint32_t took = now - stateSince;
-        snprintf(ipText, sizeof(ipText), "%s", WiFi.localIP().toString().c_str());
+        strncpy(ipText, WiFi.localIP().toString().c_str(), sizeof(ipText) - 1);
         state = NetState::ONLINE;
         stateSince = now;
-
-        Serial.printf("WIFI: OK ip=%s rssi=%d ch=%d t=%lums\n", ipText, WiFi.RSSI(),
+        Serial.printf("[L2] WIFI: OK ip=%s rssi=%d ch=%d t=%lums\r\n", ipText, WiFi.RSSI(),
                       WiFi.channel(), (unsigned long)took);
-
-        // Запускаємо синхронізацію часу одразу після з'єднання
         configTzTime(TZ_KYIV, NTP_1, NTP_2);
         ntpStarted = true;
         ntpStartedAt = now;
         timeOk = false;
-
-        lastFetchMs = now - (uint32_t)API_PERIOD_S * 1000;
+        lastFetchMs = now - apiPeriodMs;
       } else if (now - stateSince >= CONNECT_TIMEOUT_MS) {
-        // Тайм-аут: не змогли підключитися за 15 секунд
         WiFi.disconnect();
         state = NetState::WAITING;
         stateSince = now;
-        Serial.println("WIFI: FAIL timeout");
+        Serial.println("[L2] WIFI: FAIL timeout");
       }
       break;
 
     case NetState::ONLINE:
-      // Перевірка, чи не розірвалося з'єднання
       if (WiFi.status() != WL_CONNECTED) {
         reconnects++;
         state = NetState::WAITING;
         stateSince = now;
-        timeOk = false; // Час може збитися
-        Serial.printf("WIFI: LOST n=%lu\n", (unsigned long)reconnects);
+        timeOk = false;
+        Serial.printf("[L2] WIFI: LOST n=%lu\r\n", (unsigned long)reconnects);
         break;
       }
 
-      // Неблокуюча перевірка чи годинник вже синхронізувався
       if (ntpStarted && !timeOk) {
         time_t tnow = time(nullptr);
         if (tnow > TIME_SANE) {
           timeOk = true;
-          // Отримуємо локальний час для виводу в консоль
           struct tm t;
           localtime_r(&tnow, &t);
           char buf[32];
-          // Формат: РРРР-ММ-ДД ГГ:ХХ:СС ПОЯС
           strftime(buf, sizeof(buf), "TIME: %Y-%m-%d %H:%M:%S %Z", &t);
-          Serial.printf("%s t=%lums\n", buf, (unsigned long)(now - ntpStartedAt));
+          Serial.printf("[L2] %s t=%lums\r\n", buf, (unsigned long)(now - ntpStartedAt));
         }
       }
 
-      // Запит виконується окремою задачею, щоб loop() не блокував LED і кнопки.
-      if (!fetchBusy && now - lastFetchMs >= (uint32_t)API_PERIOD_S * 1000) {
-        netFetchNow();
-      }
+      if (!fetchBusy && now - lastFetchMs >= apiPeriodMs) netFetchNow();
       break;
 
     case NetState::WAITING:
-      // Пауза перед наступною спробою (щоб не спамити ефір)
-      if (now - stateSince >= RETRY_WAIT_MS) {
-        state = NetState::IDLE;
-      }
+      if (now - stateSince >= RETRY_WAIT_MS) state = NetState::IDLE;
       break;
   }
 }
@@ -270,11 +256,10 @@ void netClock(char* buf, size_t len) {
 }
 
 void netFetchNow() {
-  //if (fetchBusy || !fetchTask) return;
-  //fetchBusy = true;
-  //lastFetchMs = millis();
-  //xTaskNotifyGive(fetchTask);
-  doFetch();
+  if (fetchBusy || !fetchTask) return;
+  fetchBusy = true;
+  lastFetchMs = millis();
+  xTaskNotifyGive(fetchTask);
 }
 
 bool netApi(ApiResult& out) {
@@ -289,3 +274,13 @@ const char* apiName() { return API_TITLE; }
 const char* apiUnit() { return API_UNITS; }
 const char* apiUrl()  { return API_LINK; }
 UBaseType_t netStackFree() { return fetchTask ? uxTaskGetStackHighWaterMark(fetchTask) : 0; }
+
+// ---------- Робота №3: імітація обриву Wi-Fi і період запиту з config/set ----------
+void netSetLink(bool on) {
+  linkEnabled = on;
+  if (!on) WiFi.disconnect();
+}
+
+bool netLinkEnabled() { return linkEnabled; }
+void netSetApiPeriod(uint32_t s) { apiPeriodMs = s * 1000; }
+uint32_t netApiPeriod() { return apiPeriodMs / 1000; }
