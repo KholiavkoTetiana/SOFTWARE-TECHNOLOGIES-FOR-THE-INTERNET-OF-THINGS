@@ -8,10 +8,9 @@
 // ---------- Джерело даних з інтернету (варіант, табл. 2.16 методички) ----------
 // TODO (Л2, завдання 5): підставте адресу, назву й одиницю свого джерела з таблиці 2.16.
 // Довгу адресу розбивайте на кілька рядків у лапках — компілятор склеїть їх сам.
-#define API_TITLE "Lviv temp"                      // приклад: джерело 1
-#define API_UNITS "C"
-#define API_LINK  "https://api.open-meteo.com/v1/forecast" \
-                  "?latitude=49.84&longitude=24.03&current=temperature_2m"
+#define API_TITLE "ETH Price"           // Назва для дисплея (Джерело 8)
+#define API_UNITS "USD"                 // Одиниці виміру (Джерело 8)
+#define API_LINK  "https://api.kraken.com/0/public/Ticker?pair=ETHUSD"
 
 // Витягнути потрібне число з розібраного документа. Повертає false, якщо потрібного
 // поля немає (сервер відповів, але не тим, чого ми чекали).
@@ -22,10 +21,11 @@ static bool apiExtract(JsonDocument& doc, float& out) {
   //   елемент масиву:    doc["result"]["XETHZUSD"]["c"][0]
   //   якщо число передане рядком, as<float>() перетворить його сам;
   //   якщо потрібні інші одиниці (секунди → години), перерахуйте тут.
-  JsonVariant v = doc["current"]["temperature_2m"];   // приклад: джерело 1
+ 
+  JsonVariant v = doc["result"]["XETHZUSD"]["c"][0];
   if (v.isNull()) return false;
   out = v.as<float>();
-  return true;
+  return !isnan(out);
 }
 
 // ---------- Час ----------
@@ -52,6 +52,7 @@ static TaskHandle_t fetchTask = nullptr;
 static SemaphoreHandle_t apiMutex = nullptr;
 static ApiResult api = {};
 static uint32_t lastFetchMs = 0;
+static uint32_t ntpStartedAt = 0;
 // volatile: прапорець пише loop(), а скидає задача fetch
 static volatile bool fetchBusy = false;
 
@@ -80,7 +81,15 @@ static void doFetch() {
   http.setTimeout(8000);
   http.setUserAgent("ptir-" STUDENT_PREFIX);
 
-  if (!http.begin(client, API_LINK)) {
+static int fetchCount = 0;
+fetchCount++;
+
+// Непарні запити правильні, парні — помилкові.
+const char* currentLink = (fetchCount % 2 == 0)
+                            ? "https://api.kraken.com/0/BROKEN"
+                            : API_LINK;
+
+if (!http.begin(client, currentLink)) {
     snprintf(r.error, sizeof(r.error), "begin failed");
     r.httpCode = 0;
   } else {
@@ -94,15 +103,22 @@ static void doFetch() {
     if (r.httpCode == HTTP_CODE_OK) {
       String body = http.getString();
       JsonDocument doc;
-      if (!deserializeJson(doc, body) && apiExtract(doc, r.value)) {
-        r.ok = true;
-        r.valid = true;
-        r.atMs = millis();
+      DeserializationError err = deserializeJson(doc, body);
+      if (!err) {
+        if (apiExtract(doc, r.value)) {
+          r.ok = true;
+          r.valid = true;
+          r.atMs = millis();
+        } else {
+          snprintf(r.error, sizeof(r.error), "field missing");
+        }
       } else {
-        snprintf(r.error, sizeof(r.error), "parse");
+        snprintf(r.error, sizeof(r.error), "invalid JSON: %s", err.c_str());
       }
+    } else if (r.httpCode > 0) {
+      snprintf(r.error, sizeof(r.error), "HTTP %d", r.httpCode);
     } else {
-      snprintf(r.error, sizeof(r.error), "http %d", r.httpCode);
+      snprintf(r.error, sizeof(r.error), "%s", http.errorToString(r.httpCode).c_str());
     }
     http.end();
   }
@@ -147,6 +163,7 @@ void netBegin() {
 void netUpdate(uint32_t now) {
   switch (state) {
     case NetState::IDLE:
+      // Ініціалізація підключення
       WiFi.begin(WIFI_SSID, WIFI_PASS);
       state = NetState::CONNECTING;
       stateSince = now;
@@ -155,21 +172,68 @@ void netUpdate(uint32_t now) {
 
     case NetState::CONNECTING:
       if (WiFi.status() == WL_CONNECTED) {
+        // Успішно підключились
         uint32_t took = now - stateSince;
-        strncpy(ipText, WiFi.localIP().toString().c_str(), sizeof(ipText) - 1);
+        snprintf(ipText, sizeof(ipText), "%s", WiFi.localIP().toString().c_str());
         state = NetState::ONLINE;
         stateSince = now;
+
         Serial.printf("WIFI: OK ip=%s rssi=%d ch=%d t=%lums\n", ipText, WiFi.RSSI(),
                       WiFi.channel(), (unsigned long)took);
+
+        // Запускаємо синхронізацію часу одразу після з'єднання
+        configTzTime(TZ_KYIV, NTP_1, NTP_2);
+        ntpStarted = true;
+        ntpStartedAt = now;
+        timeOk = false;
+
         lastFetchMs = now - (uint32_t)API_PERIOD_S * 1000;
+      } else if (now - stateSince >= CONNECT_TIMEOUT_MS) {
+        // Тайм-аут: не змогли підключитися за 15 секунд
+        WiFi.disconnect();
+        state = NetState::WAITING;
+        stateSince = now;
+        Serial.println("WIFI: FAIL timeout");
       }
       break;
 
     case NetState::ONLINE:
-      if (!fetchBusy && now - lastFetchMs >= (uint32_t)API_PERIOD_S * 1000) netFetchNow();
+      // Перевірка, чи не розірвалося з'єднання
+      if (WiFi.status() != WL_CONNECTED) {
+        reconnects++;
+        state = NetState::WAITING;
+        stateSince = now;
+        timeOk = false; // Час може збитися
+        Serial.printf("WIFI: LOST n=%lu\n", (unsigned long)reconnects);
+        break;
+      }
+
+      // Неблокуюча перевірка чи годинник вже синхронізувався
+      if (ntpStarted && !timeOk) {
+        time_t tnow = time(nullptr);
+        if (tnow > TIME_SANE) {
+          timeOk = true;
+          // Отримуємо локальний час для виводу в консоль
+          struct tm t;
+          localtime_r(&tnow, &t);
+          char buf[32];
+          // Формат: РРРР-ММ-ДД ГГ:ХХ:СС ПОЯС
+          strftime(buf, sizeof(buf), "TIME: %Y-%m-%d %H:%M:%S %Z", &t);
+          Serial.printf("%s t=%lums\n", buf, (unsigned long)(now - ntpStartedAt));
+        }
+      }
+
+      // Запит виконується окремою задачею, щоб loop() не блокував LED і кнопки.
+      if (!fetchBusy && now - lastFetchMs >= (uint32_t)API_PERIOD_S * 1000) {
+        netFetchNow();
+      }
       break;
 
     case NetState::WAITING:
+      // Пауза перед наступною спробою (щоб не спамити ефір)
+      if (now - stateSince >= RETRY_WAIT_MS) {
+        state = NetState::IDLE;
+      }
       break;
   }
 }
@@ -202,14 +266,15 @@ bool netLocalTime(struct tm& out) {
 void netClock(char* buf, size_t len) {
   struct tm t;
   if (netLocalTime(t)) strftime(buf, len, "%H:%M:%S", &t);
-  else strncpy(buf, "--:--:--", len);
+  else snprintf(buf, len, "--:--:--");
 }
 
 void netFetchNow() {
-  if (fetchBusy || !fetchTask) return;
-  fetchBusy = true;
-  lastFetchMs = millis();
-  xTaskNotifyGive(fetchTask);
+  //if (fetchBusy || !fetchTask) return;
+  //fetchBusy = true;
+  //lastFetchMs = millis();
+  //xTaskNotifyGive(fetchTask);
+  doFetch();
 }
 
 bool netApi(ApiResult& out) {

@@ -40,9 +40,11 @@ static float analogVolts() {
 static float dividerResistance() {
   float u = analogVolts();
   if (u <= 0.01f || u >= ADC_VREF - 0.01f) return NAN;   // обрив або коротке замикання
-  // TODO (Л2, завдання 4): виразіть опір датчика через виміряну напругу
+// TODO (Л2, завдання 4): виразіть опір датчика через виміряну напругу
   //   (формула дільника — п. 2.1.5 методички).
-  return NAN;
+  
+  float r = R_SERIES * u / (ADC_VREF - u);
+  return r;
 }
 #endif
 
@@ -76,6 +78,12 @@ void sensorUpdate(uint32_t now) {
   // TODO (Л2, завдання 4): заберіть результат ds.getTempCByIndex(0) і перевірте його
   //   на DEVICE_DISCONNECTED_C та NaN; у разі помилки — valid = false і errors++.
   float t = ds.getTempCByIndex(0);
+  if (t == DEVICE_DISCONNECTED_C || isnan(t)) {
+    value = NAN;
+    valid = false;
+    errors++;
+    return;
+  }
   value = t;
   valid = true;
 #else
@@ -84,17 +92,23 @@ void sensorUpdate(uint32_t now) {
   float v;
   // TODO (Л2, завдання 4): читання датчика свого варіанта.
   #if SENSOR_TYPE == 1
-    v = 20.0f;   // замініть: температура з DHT22 (одне звертання до бібліотеки)
+    v = dht.readTemperature();
   #elif SENSOR_TYPE == 2
-    v = 50.0f;   // замініть: відносна вологість з DHT22
+    v = dht.readHumidity();
   #elif SENSOR_TYPE == 3
     // Рівняння з коефіцієнтом B (п. 2.1.5): 1/T = 1/T25 + ln(R/R25)/B, T — у кельвінах.
     float r = dividerResistance();
-    v = isnan(r) ? NAN : 20.0f;   // замініть на температуру в градусах Цельсія
+    if (isnan(r)) {
+      v = NAN;
+    } else {
+      float t25_kelvin = 298.15f;
+      float t_kelvin = 1.0f / (1.0f / t25_kelvin + log(r / NTC_R25) / NTC_BETA);
+      v = t_kelvin - 273.15f; // Переводимо назад у Цельсії
+    }
   #elif SENSOR_TYPE == 4
-    // Характеристика фоторезистора (п. 2.1.5): R = R10·(E/10)^(−gamma).
+    // R = R10 * (E / 10)^(-gamma), отже E = 10 * (R10 / R)^(1/gamma).
     float r = dividerResistance();
-    v = isnan(r) ? NAN : 100.0f;  // замініть на освітленість у люксах
+    v = isnan(r) ? NAN : 10.0f * powf(LDR_R10 / r, 1.0f / LDR_GAMMA);
   #else
     #error "SENSOR_TYPE має бути 1..5"
   #endif
@@ -139,3 +153,4 @@ const char* sensorPart() {
   return "DS18B20";
 #endif
 }
+  // TODO (Л2, завдання 4): виразіть опір датчика через виміряну напругу
