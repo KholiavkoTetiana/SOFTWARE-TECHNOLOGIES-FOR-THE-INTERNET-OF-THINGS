@@ -7,7 +7,8 @@
 
 // ---------- Профіль доставки команд ----------
 // TODO (Л3, завдання 1): QoS підписки і чиста/постійна сесія — за вашим профілем DELIVERY (табл. 3.21).
-static const uint8_t SUB_QOS = 0;
+// Профіль DELIVERY=2: QoS 1 і чиста сесія.
+static const uint8_t SUB_QOS = 1;
 static const bool CLEAN_SESSION = true;
 
 static const uint32_t BACKOFF_MIN_MS   = 1000;    // перша пауза після невдалої спроби
@@ -69,6 +70,7 @@ static void onMessage(char* topic, uint8_t* payload, unsigned int len) {
 
 // Одна спроба підключення. Блокує задачу: DNS, TCP (до 3 с), CONNACK (до SOCKET_TIMEOUT_S).
 // TODO (Л3, завдання 1): підключення «як слід» (п. 3.1.4–3.1.6 методички):
+// LWT, birth message і підписки налаштовані тут, єдиному місці доступу до PubSubClient:
 //   * LWT: топік <префікс>/status, повідомлення "offline", QoS 1, retain — і CLEAN_SESSION
 //     (перевантаження client.connect(id, user, pass, willTopic, willQos, willRetain, willMessage, clean));
 //   * одразу після підключення — «народження»: "online" у той самий топік, retain;
@@ -78,17 +80,21 @@ static bool connectOnce(uint32_t& tookMs) {
   xSemaphoreTake(lock, portMAX_DELAY);
   client.setServer(host, port);
   xSemaphoreGive(lock);
+  tcp.setConnectionTimeout(SOCKET_TIMEOUT_S * 1000UL);
 
   uint32_t t0 = millis();
-  bool ok = client.connect(clientId);
+  char willTopic[64];
+  fullTopic(willTopic, sizeof(willTopic), "status");
+  bool ok = client.connect(clientId, nullptr, nullptr, willTopic, 1, true, "offline", CLEAN_SESSION);
   tookMs = millis() - t0;
   if (!ok) return false;
 
   for (const char* sub : SUBSCRIPTIONS) {
     char t[64];
     fullTopic(t, sizeof(t), sub);
-    client.subscribe(t, 0);
+    client.subscribe(t, SUB_QOS);
   }
+  client.publish(willTopic, "online", true);
   return true;
 }
 
@@ -107,24 +113,37 @@ static void sendQueued() {
 static void mqttTask(void*) {
   // TODO (Л3, завдання 7): підписати цю задачу на сторожовий таймер (esp_task_wdt_add)
   //   і скидати його на кожному проході циклу нижче (esp_task_wdt_reset).
+  esp_task_wdt_add(nullptr);
   client.setCallback(onMessage);
   client.setBufferSize(BUFFER_SIZE);
   client.setKeepAlive(MQTT_KEEPALIVE_S);
   client.setSocketTimeout(SOCKET_TIMEOUT_S);
 
   uint32_t since = millis();
-  uint32_t retry = 5000;               // TODO (Л3, завдання 2): замість сталої паузи — експоненційна
+  uint32_t retry = BACKOFF_MIN_MS;
+  // TODO (Л3, завдання 2): замість сталої паузи — експоненційна
 
   for (;;) {
     uint32_t now = millis();
+    esp_task_wdt_reset();
 
     if (brokerChanged) {                                 // команда broker: почати з нуля
       brokerChanged = false;
       if (state == MqttState::ONLINE) client.disconnect();
+      retry = BACKOFF_MIN_MS;
+      since = now;
       setState(MqttState::OFFLINE);
     }
 
     // TODO (Л3, завдання 2): автомат з'єднання з брокером (п. 3.1.7 методички):
+    //   CONNECTING -> успіх: лічильник connects, пауза знову BACKOFF_MIN_MS, подія CONNECTED -> ONLINE;
+    //                 невдача: fails, lastRc = client.state(), пауза retry = backoff,
+    //                 наступна backoff = min(2·backoff, BACKOFF_MAX_MS), подія FAILED -> BACKOFF;
+    //   ONLINE     -> Wi-Fi зник: закрити сокет БЕЗ DISCONNECT (tcp.stop()), losses++, подія LOST -> OFFLINE;
+    //                 client.loop() повернув false: losses++, подія LOST, пауза BACKOFF_MIN_MS -> BACKOFF;
+    //   BACKOFF    -> Wi-Fi зник -> OFFLINE; минула пауза retry -> CONNECTING.
+    // Заглушка: стала пауза 5 с, обриви не рахуються і не потрапляють у журнал.
+    // Автомат з'єднання з брокером із експоненційним backoff:
     //   CONNECTING -> успіх: лічильник connects, пауза знову BACKOFF_MIN_MS, подія CONNECTED -> ONLINE;
     //                 невдача: fails, lastRc = client.state(), пауза retry = backoff,
     //                 наступна backoff = min(2·backoff, BACKOFF_MAX_MS), подія FAILED -> BACKOFF;
@@ -141,26 +160,57 @@ static void mqttTask(void*) {
         emit(MqttEventType::CONNECTING, 0, 0);
         uint32_t took;
         if (connectOnce(took)) {
+          xSemaphoreTake(lock, portMAX_DELAY);
+          stats.connects++;
+          stats.onlineSinceMs = millis();
+          stats.backoffMs = BACKOFF_MIN_MS;
+          xSemaphoreGive(lock);
+          retry = BACKOFF_MIN_MS;
           setState(MqttState::ONLINE);
           emit(MqttEventType::CONNECTED, (int)took, 0);
         } else {
+          xSemaphoreTake(lock, portMAX_DELAY);
+          stats.fails++;
+          stats.lastRc = client.state();
+          stats.backoffMs = retry;
+          xSemaphoreGive(lock);
           emit(MqttEventType::FAILED, client.state(), retry);
           since = millis();
           setState(MqttState::BACKOFF);
+          retry = retry >= BACKOFF_MAX_MS / 2 ? BACKOFF_MAX_MS : retry * 2;
         }
         break;
       }
 
       case MqttState::ONLINE:
-        if (!netOnline() || !client.loop()) {
+        if (!netOnline()) {
+          tcp.stop();
+          xSemaphoreTake(lock, portMAX_DELAY);
+          stats.losses++;
+          stats.lastRc = client.state();
+          xSemaphoreGive(lock);
+          emit(MqttEventType::LOST, client.state(), 0);
+          since = millis();
           setState(MqttState::OFFLINE);
-          break;
+        } else if (!client.loop()) {
+          int rc = client.state();
+          xSemaphoreTake(lock, portMAX_DELAY);
+          stats.losses++;
+          stats.lastRc = rc;
+          stats.backoffMs = BACKOFF_MIN_MS;
+          xSemaphoreGive(lock);
+          emit(MqttEventType::LOST, rc, BACKOFF_MIN_MS);
+          since = millis();
+          retry = BACKOFF_MIN_MS;
+          setState(MqttState::BACKOFF);
+        } else {
+          sendQueued();
         }
-        sendQueued();
         break;
 
       case MqttState::BACKOFF:
-        if (now - since >= retry) setState(MqttState::CONNECTING);
+        if (!netOnline()) setState(MqttState::OFFLINE);
+        else if (now - since >= retry) setState(MqttState::CONNECTING);
         break;
     }
     vTaskDelay(pdMS_TO_TICKS(10));

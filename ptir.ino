@@ -24,7 +24,7 @@ static float brightness = 100;   // %
 
 // ---------- Патерн режиму BLINK: тривалості [увімк, вимк, увімк, вимк, …], мс ----------
 // TODO (Л1, завдання 2): замініть приклад на патерн BLINK_PATTERN з вашого варіанта (таблиця патернів у методичці).
-static const uint16_t PATTERN_STEPS[] = { 200, 200, 200, 1000 };   // приклад: рівномірне блимання 1 Гц
+static const uint16_t PATTERN_STEPS[] = { 200, 200, 200, 1000 };
 
 static void selectPattern(const uint16_t*& steps, uint8_t& count) {
   steps = PATTERN_STEPS;
@@ -58,7 +58,7 @@ static void setBrightness(float b, bool report = true) {
   if (report) Serial.printf("[L1] BRIGHT: %.0f\r\n", brightness);
 }
 
-// ---------- Жести → дії (схема з варіанта) ----------
+// ---------- Жести → дії (Варіант 20: Схема 2) ----------
 static void onGesture(Gesture g) {
   if (g != Gesture::HOLD && g != Gesture::LONG_END)
     Serial.printf("[L1] GESTURE: %s\r\n", gestureName(g));
@@ -138,8 +138,51 @@ static bool ledCommand(const char* payload, char* err, size_t errLen) {
   //   підмножиною полів. Спершу перевірити всі поля (state: ON|OFF, brightness: ціле 0..100,
   //   effect: solid|blink|breath), і лише якщо все гаразд — застосувати: яскравість, потім режим.
   //   Помилку — текстом в err (її побачить оператор у <префікс>/reply).
-  snprintf(err, errLen, "expected ON, OFF or TOGGLE (JSON: TODO)");
-  return false;
+  // Реалізація нижче виконує цю перевірку до зміни стану.
+  /*
+  // Шаблон:
+  // JSON {"state":"ON","brightness":40,"effect":"blink"} з будь-якою
+  //   підмножиною полів. Спершу перевірити всі поля (state: ON|OFF, brightness: ціле 0..100,
+  //   effect: solid|blink|breath), і лише якщо все гаразд — застосувати: яскравість, потім режим.
+  //   Помилку — текстом в err (її побачить оператор у <префікс>/reply).
+  */
+  JsonDocument d;
+  DeserializationError e = deserializeJson(d, payload);
+  if (e || !d.is<JsonObject>() || d.size() == 0) {
+    snprintf(err, errLen, "expected ON, OFF, TOGGLE or JSON");
+    return false;
+  }
+  Mode nextMode = mode;
+  float nextBrightness = brightness;
+  if (!d["state"].isNull()) {
+    if (!d["state"].is<const char*>()) {
+      snprintf(err, errLen, "state: ON|OFF");
+      return false;
+    }
+    const char* s = d["state"];
+    if (!strcasecmp(s, "OFF")) nextMode = Mode::OFF;
+    else if (!strcasecmp(s, "ON")) { if (nextMode == Mode::OFF) nextMode = Mode::ON; }
+    else { snprintf(err, errLen, "state: ON|OFF"); return false; }
+  }
+  if (!d["brightness"].isNull()) {
+    if (!d["brightness"].is<int>() || d["brightness"].as<int>() < 0 || d["brightness"].as<int>() > 100) {
+      snprintf(err, errLen, "brightness: integer 0..100"); return false;
+    } else nextBrightness = d["brightness"].as<int>();
+  }
+  if (!d["effect"].isNull()) {
+    if (!d["effect"].is<const char*>()) {
+      snprintf(err, errLen, "effect: solid|blink|breath");
+      return false;
+    }
+    const char* effect = d["effect"];
+    if (!strcasecmp(effect, "solid")) nextMode = nextMode == Mode::OFF ? Mode::ON : Mode::ON;
+    else if (!strcasecmp(effect, "blink")) nextMode = Mode::BLINK;
+    else if (!strcasecmp(effect, "breath")) nextMode = Mode::BREATH;
+    else { snprintf(err, errLen, "effect: solid|blink|breath"); return false; }
+  }
+  setBrightness(nextBrightness, false);
+  setMode(nextMode);
+  return true;
 }
 
 // ---------- Автомат станів ----------
@@ -160,18 +203,22 @@ static bool fsmText(const char* text, char* err, size_t errLen) {
   char* arg = strtok(nullptr, " ");
   if (fsmCommand(cmd, arg)) return true;
   snprintf(err, errLen, "%s", fsmLastError());
-  Serial.printf("FSM: ERROR %s\n", fsmLastError());
+  Serial.printf("FSM: ERROR %s\r\n", fsmLastError());
   return false;
 }
 
 // ---------- Конфігурація (config/set) ----------
 static uint32_t telemetryS = TELEMETRY_S;
 // TODO (Л3, завдання 5): змінні для додаткового параметра вашого варіанта (EXTRA_PARAM, табл. 3.22).
+static char deviceName[21] = STUDENT_PREFIX;
 
 // Поточна конфігурація — вміст <префікс>/config/state.
-// TODO (Л3, завдання 5): додати параметр сценарію (fsmParamName() / fsmParam()) і додатковий параметр.
+// Конфігурація містить параметр сценарію та додатковий параметр name.
 static void configToJson(JsonDocument& d) {
   d["telemetry_s"] = telemetryS;
+  // TODO (Л3, завдання 5): додати параметр сценарію (fsmParamName() / fsmParam()) і додатковий параметр.
+  d[fsmParamName()] = fsmParam();
+  d["name"] = deviceName;
 }
 
 static bool intIn(JsonVariantConst v, int lo, int hi) {
@@ -185,6 +232,16 @@ static bool configCheck(const char* k, JsonVariantConst v, char* err, size_t err
     snprintf(err, errLen, "telemetry_s: integer 5..3600");
   // TODO (Л3, завдання 5): параметр сценарію (межі — fsmParamMin() / fsmParamMax())
   //   і додатковий параметр варіанта (табл. 3.22).
+  } else if (!strcmp(k, fsmParamName())) {
+    if (intIn(v, fsmParamMin(), fsmParamMax())) return true;
+    snprintf(err, errLen, "%s: integer %d..%d", k, fsmParamMin(), fsmParamMax());
+  } else if (!strcmp(k, "name")) {
+    const char* s = v.as<const char*>();
+    bool ok = s && strlen(s) >= 1 && strlen(s) <= 20;
+    for (size_t i = 0; ok && s[i]; i++)
+      ok = isalnum((unsigned char)s[i]) || s[i] == '-' || s[i] == '_';
+    if (ok) return true;
+    snprintf(err, errLen, "name: 1..20 [A-Za-z0-9_-]");
   } else {
     snprintf(err, errLen, "unknown key %.24s", k);
   }
@@ -195,6 +252,8 @@ static bool configCheck(const char* k, JsonVariantConst v, char* err, size_t err
 static void configSetKey(const char* k, JsonVariantConst v) {
   if (!strcmp(k, "telemetry_s")) telemetryS = v.as<int>();
   // TODO (Л3, завдання 5): решта ключів.
+  else if (!strcmp(k, fsmParamName())) fsmSetParam(v.as<int>());
+  else if (!strcmp(k, "name")) strlcpy(deviceName, v.as<const char*>(), sizeof(deviceName));
 }
 
 static void publishConfig() {
@@ -223,12 +282,12 @@ static bool configApply(const char* json, char* err, size_t errLen) {
       configToJson(out);
       char buf[160];
       serializeJson(out, buf, sizeof(buf));
-      Serial.printf("CONFIG: OK %s\n", buf);
+      Serial.printf("CONFIG: OK %s\r\n", buf);
       publishConfig();
       return true;
     }
   }
-  Serial.printf("CONFIG: ERROR %s\n", err);
+  Serial.printf("CONFIG: ERROR %s\r\n", err);
   return false;
 }
 
@@ -257,12 +316,25 @@ static void publishTelemetry() {
   // TODO (Л3, завдання 3): решта полів телеметрії — таблиця 3.29 методички
   //   (student, time, rssi, led, bright, fsm, sensor, api, heap, heapMin, wifiLost, mqttLost
   //   і name, якщо це ваш додатковий параметр). Значень, яких ще немає, — null, а не 0.
-  (void)a; (void)h; (void)ms;
+  d["student"] = STUDENT_PREFIX;
+  d["name"] = deviceName;
+  d["time"] = ts[0] ? ts : nullptr;
+  if (netOnline()) d["rssi"] = netRssi();
+  else             d["rssi"] = nullptr;
+  d["led"] = MODE_NAMES[(int)mode];
+  d["bright"] = (int)lroundf(brightness);
+  d["fsm"] = fsmStateName();
+  d["sensor"] = sensorValid() ? sensorValue() : NAN;
+  d["api"] = a.valid ? a.value : NAN;
+  d["heap"] = h.freeBytes;
+  d["heapMin"] = h.minFree;
+  d["wifiLost"] = netReconnects();
+  d["mqttLost"] = ms.losses;
 
   char buf[512];
   size_t n = serializeJson(d, buf, sizeof(buf));
   bool ok = n < sizeof(buf) - 1 && mqttPublish("telemetry", buf, false);
-  Serial.printf("TELEMETRY: seq=%lu bytes=%u %s\n", (unsigned long)telemetrySeq, (unsigned)n,
+  Serial.printf("TELEMETRY: seq=%lu bytes=%u %s\r\n", (unsigned long)telemetrySeq, (unsigned)n,
                 ok ? "OK" : "DROPPED");
   lastTelemetry = millis();
   if (sensorValid()) lastSentSensor = sensorValue();
@@ -275,6 +347,8 @@ static void checkTelemetry() {
   if (now - lastTelemetry >= telemetryS * 1000UL) { publishTelemetry(); return; }
   // TODO (Л3, завдання 5): для EXTRA_PARAM 3 (report = change) — ще й при зміні датчика
   //   на reportDelta і більше, але не частіше ніж раз на 2 с.
+  // Для EXTRA_PARAM 3 тут додавався б звіт при зміні датчика; у варіанті 20 використовується name.
+  //   на reportDelta і більше, але не частіше ніж раз на 2 с.
 }
 
 // Відомості, що не змінюються під час роботи: публікуються один раз після підключення (retained).
@@ -284,6 +358,16 @@ static void publishInfo() {
   d["fw"] = "lab3";
   // TODO (Л3, завдання 3): решта полів — таблиця 3.30 методички (student, variant, board, target,
   //   scenario, delivery, policy, reset, ip, client).
+  d["student"] = STUDENT_NAME;
+  d["variant"] = VARIANT_NO;
+  d["board"] = BOARD_SHORT;
+  d["target"] = BUILD_TARGET;
+  d["scenario"] = fsmScenarioName();
+  d["delivery"] = DELIVERY;
+  d["policy"] = LINK_POLICY;
+  d["reset"] = healthResetReason();
+  d["ip"] = netIp();
+  d["client"] = mqttClientId();
   char buf[384];
   serializeJson(d, buf, sizeof(buf));
   mqttPublish("info", buf, true);
@@ -327,13 +411,13 @@ static bool serviceCommand(const char* p, char* err, size_t errLen) {
 static void handleMqtt() {
   MqttMsg m;
   while (mqttNextMessage(m)) {
-    Serial.printf("MQTT: RX %s %s\n", m.topic, m.payload);
+    Serial.printf("MQTT: RX %s %s\r\n", m.topic, m.payload);
     if (!m.payload[0]) continue;          // порожнє повідомлення — хтось видалив retained, це не команда
     char err[64] = "";
     bool ok;
     if (!strcmp(m.topic, "led/set")) {
       ok = ledCommand(m.payload, err, sizeof(err));
-      if (!ok) Serial.printf("LED: ERROR %s\n", err);
+      if (!ok) Serial.printf("[L1] LED: ERROR %s\r\n", err);
     } else if (!strcmp(m.topic, "fsm/set")) {
       ok = fsmText(m.payload, err, sizeof(err));
     } else if (!strcmp(m.topic, "config/set")) {
@@ -355,19 +439,19 @@ static void reportMqtt(uint32_t now) {
   while (mqttNextEvent(e)) {
     switch (e.type) {
       case MqttEventType::CONNECTING:
-        Serial.printf("MQTT: CONNECTING %s:%u id=%s\n", mqttHost(), mqttPort(), mqttClientId());
+        Serial.printf("MQTT: CONNECTING %s:%u id=%s\r\n", mqttHost(), mqttPort(), mqttClientId());
         break;
       case MqttEventType::CONNECTED:
-        Serial.printf("MQTT: OK t=%dms qos=%u session=%s\n", e.code, mqttSubQos(),
+        Serial.printf("MQTT: OK t=%dms qos=%u session=%s\r\n", e.code, mqttSubQos(),
                       mqttCleanSession() ? "clean" : "persistent");
         syncAll(now);
         break;
       case MqttEventType::FAILED:
-        Serial.printf("MQTT: FAIL rc=%d retry=%lums\n", e.code, (unsigned long)e.retryMs);
+        Serial.printf("MQTT: FAIL rc=%d retry=%lums\r\n", e.code, (unsigned long)e.retryMs);
         break;
       case MqttEventType::LOST:
         mqttStats(s);
-        Serial.printf("MQTT: LOST rc=%d n=%lu\n", e.code, (unsigned long)s.losses);
+        Serial.printf("MQTT: LOST rc=%d n=%lu\r\n", e.code, (unsigned long)s.losses);
         break;
     }
   }
@@ -389,7 +473,7 @@ static void printStatus() {
                 "pwm=%dHz/%dbit curve=%d duty=%lu/%lu uptime=%lums heap=%lu btnStack=%u "
                 "net=%s ip=%s rssi=%d retries=%lu time=%s display=\"%s\" sensor=\"%s\" "
                 "%s=%.2f%s errs=%lu api=\"%s\" value=%.4f%s ok=%lu fail=%lu last=%lums netStack=%u "
-                "mqtt=%s fsm=%s scenario=%s mqttStack=%u\n",
+                "mqtt=%s fsm=%s scenario=%s mqttStack=%u\r\n",
                 BOARD_NAME, BUILD_TARGET, MODE_NAMES[(int)mode], brightness, GESTURE_SCHEME, BLINK_PATTERN,
                 PWM_FREQ_HZ, PWM_RES_BITS, BRIGHT_CURVE, (unsigned long)ledDuty(), (unsigned long)ledMaxDuty(),
                 (unsigned long)millis(), (unsigned long)ESP.getFreeHeap(), (unsigned)buttonStackFree(),
@@ -404,7 +488,7 @@ static void printStatus() {
 }
 
 static void printNet() {
-  Serial.printf("NET state=%s link=%s ssid=%s ip=%s rssi=%d retries=%lu url=%s\n",
+  Serial.printf("[L2] NET state=%s link=%s ssid=%s ip=%s rssi=%d retries=%lu url=%s\r\n",
                 netStateName(), netLinkEnabled() ? "on" : "off", WIFI_SSID, netIp(), netRssi(),
                 (unsigned long)netReconnects(), apiUrl());
 }
@@ -413,19 +497,19 @@ static void printTime() {
   struct tm t;
   char buf[48] = "not synchronized";
   if (netLocalTime(t)) strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S %Z (day %j)", &t);
-  Serial.printf("TIME: %s\n", buf);
+  Serial.printf("[L2] TIME: %s\r\n", buf);
 }
 
 static void printSensor() {
-  if (sensorValid()) Serial.printf("SENSOR: %s=%.2f %s\n", sensorName(), sensorValue(), sensorUnit());
-  else               Serial.printf("SENSOR: %s=- errors=%lu\n", sensorName(), (unsigned long)sensorErrors());
+  if (sensorValid()) Serial.printf("[L2] SENSOR: %s=%.2f %s\r\n", sensorName(), sensorValue(), sensorUnit());
+  else               Serial.printf("[L2] SENSOR: %s=- errors=%lu\r\n", sensorName(), (unsigned long)sensorErrors());
 }
 
 static void printMqtt() {
   MqttStats s;
   mqttStats(s);
   Serial.printf("MQTT state=%s host=%s:%u id=%s qos=%u session=%s keepalive=%d connects=%lu fails=%lu "
-                "losses=%lu rx=%lu tx=%lu dropped=%lu backoff=%lums\n",
+                "losses=%lu rx=%lu tx=%lu dropped=%lu backoff=%lums\r\n",
                 mqttStateName(s.state), mqttHost(), mqttPort(), mqttClientId(), mqttSubQos(),
                 mqttCleanSession() ? "clean" : "persistent", MQTT_KEEPALIVE_S,
                 (unsigned long)s.connects, (unsigned long)s.fails, (unsigned long)s.losses,
@@ -434,7 +518,7 @@ static void printMqtt() {
 }
 
 static void printFsm() {
-  Serial.printf("FSM scenario=%s state=%s left=%lus safe=%d frozen=%d policy=%d %s=%d commands=\"%s\"\n",
+  Serial.printf("FSM scenario=%s state=%s left=%lus safe=%d frozen=%d policy=%d %s=%d commands=\"%s\"\r\n",
                 fsmScenarioName(), fsmStateName(), (unsigned long)fsmLeftS(), fsmSafe(), fsmFrozen(),
                 LINK_POLICY, fsmParamName(), fsmParam(), fsmCommandList());
 }
@@ -443,7 +527,7 @@ static void printDiag() {
   HeapInfo h;
   healthHeap(h);
   Serial.printf("DIAG uptime=%lus reset=%s heap=%lu heapMin=%lu maxBlock=%lu loopStack=%u btnStack=%u "
-                "fetchStack=%u mqttStack=%u wdt=%ds\n",
+                "fetchStack=%u mqttStack=%u wdt=%ds\r\n",
                 (unsigned long)(millis() / 1000), healthResetReason(), (unsigned long)h.freeBytes,
                 (unsigned long)h.minFree, (unsigned long)h.maxBlock,
                 (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)buttonStackFree(),
@@ -452,11 +536,12 @@ static void printDiag() {
 
 static void handleCommand(char* line) {
   // перше слово — команда, решта рядка — аргумент (у config це JSON із пробілами)
-  while (*line == ' ') line++;
-  char* arg = strchr(line, ' ');
+  while (*line == ' ' || *line == '\t') line++;
+  char* arg = line;
+  while (*arg && *arg != ' ' && *arg != '\t') arg++;
   if (arg) {
-    *arg++ = '\0';
-    while (*arg == ' ') arg++;
+    if (*arg) *arg++ = '\0';
+    while (*arg == ' ' || *arg == '\t') arg++;
     if (!*arg) arg = nullptr;
   }
   const char* cmd = line;
@@ -468,13 +553,13 @@ static void handleCommand(char* line) {
     Serial.println("         net [on|off] | time | sensor | fetch | page <1..4|auto> | screen <on|off>");
     Serial.println("         mqtt | pub | broker <host> [port] | broker default");
     Serial.println("         fsm [команда] | config [JSON] | diag | hang | restart");
-    Serial.printf("Автомат %s: %s\n", fsmScenarioName(), fsmCommandList());
+    Serial.printf("Автомат %s: %s\r\n", fsmScenarioName(), fsmCommandList());
   } else if (!strcmp(cmd, "status")) {
     printStatus();
   } else if (!strcmp(cmd, "net")) {
     if (arg) {
       netSetLink(!strcasecmp(arg, "on"));
-      Serial.printf("NET: LINK %s\n", netLinkEnabled() ? "ON" : "OFF");
+      Serial.printf("NET: LINK %s\r\n", netLinkEnabled() ? "ON" : "OFF");
     } else {
       printNet();
     }
@@ -484,14 +569,14 @@ static void handleCommand(char* line) {
     printSensor();
   } else if (!strcmp(cmd, "fetch")) {
     netFetchNow();
-    Serial.println("API: REQUESTED");
+    Serial.println("[L2] API: REQUESTED");
   } else if (!strcmp(cmd, "page") && arg) {
     screenSetPage(!strcasecmp(arg, "auto") ? -1 : (int8_t)atoi(arg));
-    if (screenPageSetting() > 0) Serial.printf("PAGE: %d\n", screenPageSetting());
-    else                         Serial.println("PAGE: AUTO");
+    if (screenPageSetting() > 0) Serial.printf("[L2] PAGE: %d\r\n", screenPageSetting());
+    else                         Serial.println("[L2] PAGE: AUTO");
   } else if (!strcmp(cmd, "screen") && arg) {
     screenSetEnabled(!strcasecmp(arg, "on"));
-    Serial.printf("SCREEN: %s\n", screenEnabled() ? "ON" : "OFF");
+    Serial.printf("SCREEN: %s\r\n", screenEnabled() ? "ON" : "OFF");
   } else if (!strcmp(cmd, "mode") && arg) {
     for (int i = 0; i < 4; i++) {
       if (!strcasecmp(arg, MODE_NAMES[i])) { setMode((Mode)i); return; }
@@ -503,15 +588,31 @@ static void handleCommand(char* line) {
     printMqtt();
   } else if (!strcmp(cmd, "pub")) {
     publishTelemetry();
-  } else if (!strcmp(cmd, "broker") && arg) {
-    char host[48];
-    strlcpy(host, arg, sizeof(host));
-    char* p = strchr(host, ' ');
-    uint16_t port = MQTT_PORT;
-    if (p) { *p = '\0'; port = (uint16_t)atoi(p + 1); }
-    if (!strcmp(host, "default")) strlcpy(host, MQTT_HOST, sizeof(host));
-    mqttSetBroker(host, port);
-    Serial.printf("BROKER: %s:%u\n", host, port);
+  } else if (!strcmp(cmd, "broker")) {
+    if (!arg) {
+      Serial.println("ERROR: broker <host> [port] | broker default");
+    } else {
+      char host[48] = "";
+      char extra[16] = "";
+      int fields = sscanf(arg, "%47s %15s", host, extra);
+      uint16_t port = MQTT_PORT;
+      bool valid = fields >= 1;
+      if (!strcmp(host, "default")) {
+        if (fields != 1) valid = false;
+        strlcpy(host, MQTT_HOST, sizeof(host));
+      } else if (fields == 2) {
+        char* end = nullptr;
+        unsigned long parsed = strtoul(extra, &end, 10);
+        valid = *extra && end && *end == '\0' && parsed >= 1 && parsed <= 65535;
+        port = (uint16_t)parsed;
+      }
+      if (!valid || !host[0]) {
+        Serial.println("ERROR: broker <host> [port] | port 1..65535");
+      } else {
+        mqttSetBroker(host, port);
+        Serial.printf("BROKER: %s:%u\r\n", host, port);
+      }
+    }
   } else if (!strcmp(cmd, "fsm")) {
     if (arg) fsmText(arg, err, sizeof(err));
     else printFsm();
@@ -523,7 +624,7 @@ static void handleCommand(char* line) {
       configToJson(d);
       char buf[160];
       serializeJson(d, buf, sizeof(buf));
-      Serial.printf("CONFIG %s\n", buf);
+      Serial.printf("CONFIG %s\r\n", buf);
     }
   } else if (!strcmp(cmd, "diag")) {
     printDiag();
@@ -544,8 +645,14 @@ static void pollSerial() {
   static uint8_t len = 0;
   while (Serial.available()) {
     char c = Serial.read();
-    if (c == '\r') continue;
-    if (c == '\n') { buf[len] = '\0'; handleCommand(buf); len = 0; }
+    // Різні Serial Monitor використовують LF, CR або CRLF.
+    if (c == '\r' || c == '\n') {
+      if (len > 0) {
+        buf[len] = '\0';
+        handleCommand(buf);
+        len = 0;
+      }
+    }
     else if (len < sizeof(buf) - 1) buf[len++] = c;
   }
 }
@@ -556,15 +663,15 @@ void setup() {
   delay(500);   // єдина затримка: даємо USB-Serial піднятися (лише під час старту)
   Serial.println();
   Serial.println("=== ПТІР · Лабораторна робота №3 ===");
-  Serial.printf("Студент: %s | префікс: %s | варіант: %d\n", STUDENT_NAME, STUDENT_PREFIX, VARIANT_NO);
+  Serial.printf("Студент: %s | префікс: %s | варіант: %d\r\n", STUDENT_NAME, STUDENT_PREFIX, VARIANT_NO);
   if (!strcmp(STUDENT_PREFIX, "prizvyshche0101"))   // дані студента ще не заповнено
     Serial.println("УВАГА: задайте STUDENT_NAME і STUDENT_PREFIX у variant.h");
-  Serial.printf("Плата: %s (%s) | чип: %s rev %d | ядро Arduino %d.%d.%d\n", BOARD_NAME, BUILD_TARGET,
+  Serial.printf("Плата: %s (%s) | чип: %s rev %d | ядро Arduino %d.%d.%d\r\n", BOARD_NAME, BUILD_TARGET,
                 ESP.getChipModel(), ESP.getChipRevision(),
                 ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
-  Serial.printf("Варіант: дисплей %d, датчик %d, джерело %d (період %d с), помилка %d\n",
+  Serial.printf("Варіант: дисплей %d, датчик %d, джерело %d (період %d с), помилка %d\r\n",
                 DISPLAY_TYPE, SENSOR_TYPE, API_SOURCE, API_PERIOD_S, FAIL_POLICY);
-  Serial.printf("Варіант: сценарій %d, доставка %d, політика %d, параметр %d, телеметрія %d с\n",
+  Serial.printf("Варіант: сценарій %d, доставка %d, політика %d, параметр %d, телеметрія %d с\r\n",
                 SCENARIO, DELIVERY, LINK_POLICY, EXTRA_PARAM, TELEMETRY_S);
   healthBegin();                         // першим: причина скидання і сторожовий таймер
 
@@ -572,11 +679,11 @@ void setup() {
   buttonBegin();
 
   bool screenOk = screenBegin();
-  Serial.printf("DISPLAY: %s %s\n", screenPart(), screenOk ? "OK" : "FAIL");
+  Serial.printf("[L2] DISPLAY: %s %s\r\n", screenPart(), screenOk ? "OK" : "FAIL");
   sensorBegin();
-  Serial.printf("SENSOR: %s %s (%s, %s)\n", sensorPart(), "init", sensorName(), sensorUnit());
+  Serial.printf("[L2] SENSOR: %s %s (%s, %s)\r\n", sensorPart(), "init", sensorName(), sensorUnit());
   netBegin();
-  Serial.printf("API: %s <%s>\n", apiName(), apiUrl());
+  Serial.printf("[L2] API: %s <%s>\r\n", apiName(), apiUrl());
   fsmBegin();
   mqttBegin();
 
@@ -594,8 +701,8 @@ static void reportSensor() {
   if (sensorValid() != wasValid || now - lastLog >= SENSOR_LOG_MS) {
     wasValid = sensorValid();
     lastLog = now;
-    if (wasValid) Serial.printf("SENSOR: %s=%.2f %s\n", sensorName(), sensorValue(), sensorUnit());
-    else          Serial.printf("SENSOR: %s=- errors=%lu\n", sensorName(), (unsigned long)sensorErrors());
+    if (wasValid) Serial.printf("[L2] SENSOR: %s=%.2f %s\r\n", sensorName(), sensorValue(), sensorUnit());
+    else          Serial.printf("[L2] SENSOR: %s=- errors=%lu\r\n", sensorName(), (unsigned long)sensorErrors());
   }
 }
 
@@ -604,9 +711,9 @@ static void reportApi() {
   ApiResult a;
   if (!netApi(a) || a.seq == lastSeq) return;   // нових результатів немає
   lastSeq = a.seq;
-  if (a.ok) Serial.printf("API: OK %s=%.4f %s http=%d t=%lums\n", apiName(), a.value, apiUnit(),
+  if (a.ok) Serial.printf("[L2] API: OK %s=%.4f %s http=%d t=%lums\r\n", apiName(), a.value, apiUnit(),
                           a.httpCode, (unsigned long)a.durationMs);
-  else      Serial.printf("API: FAIL http=%d err=%s t=%lums\n", a.httpCode, a.error,
+  else      Serial.printf("[L2] API: FAIL http=%d err=%s t=%lums\r\n", a.httpCode, a.error,
                           (unsigned long)a.durationMs);
 }
 

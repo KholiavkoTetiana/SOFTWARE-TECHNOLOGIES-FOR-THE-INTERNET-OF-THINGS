@@ -53,8 +53,8 @@ static SemaphoreHandle_t apiMutex = nullptr;
 static ApiResult api = {};
 static uint32_t lastFetchMs = 0;
 static uint32_t ntpStartedAt = 0;
-static uint32_t apiPeriodMs = (uint32_t)API_PERIOD_S * 1000;
-static bool linkEnabled = true;
+static uint32_t apiPeriodMs = (uint32_t)API_PERIOD_S * 1000;   // робота №3: змінюється з config/set
+static bool linkEnabled = true;                                // робота №3: команда net off|on
 // volatile: прапорець пише loop(), а скидає задача fetch
 static volatile bool fetchBusy = false;
 
@@ -165,7 +165,7 @@ void netBegin() {
 void netUpdate(uint32_t now) {
   switch (state) {
     case NetState::IDLE:
-      // Ініціалізація підключення
+      if (!linkEnabled) break;                 // робота №3: «роутер вимкнено» — не пробуємо
       WiFi.begin(WIFI_SSID, WIFI_PASS);
       state = NetState::CONNECTING;
       stateSince = now;
@@ -278,7 +278,7 @@ UBaseType_t netStackFree() { return fetchTask ? uxTaskGetStackHighWaterMark(fetc
 // ---------- Робота №3: імітація обриву Wi-Fi і період запиту з config/set ----------
 void netSetLink(bool on) {
   linkEnabled = on;
-  if (!on) WiFi.disconnect();
+  if (!on) WiFi.disconnect();                  // автомат помітить обрив: ONLINE -> WAITING
 }
 
 bool netLinkEnabled() { return linkEnabled; }

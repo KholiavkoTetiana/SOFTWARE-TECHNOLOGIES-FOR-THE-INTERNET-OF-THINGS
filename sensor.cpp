@@ -30,6 +30,20 @@ static bool valid = false;
 static uint32_t errors = 0;
 static uint32_t lastRead = 0;
 
+#if SENSOR_TYPE == 1 || SENSOR_TYPE == 2
+// Робота №3 (п. 3.1.8 методички). Читання DHT22 — ділянка з жорсткими вимогами до часу: якщо
+// планувальник віддасть процесор іншій задачі з тим самим пріоритетом (fetch, mqtt) саме між
+// стартовим імпульсом і прийомом відповіді, бібліотека довго чекає з вимкненими перериваннями —
+// аж до перезапуску INT_WDT. Тому на час читання піднімаємо пріоритет задачі. Читайте датчик
+// лише через цю функцію: dhtRead(false) — температура, dhtRead(true) — вологість.
+[[maybe_unused]] static float dhtRead(bool humidity) {
+  UBaseType_t prio = uxTaskPriorityGet(nullptr);
+  vTaskPrioritySet(nullptr, configMAX_PRIORITIES - 1);
+  float v = humidity ? dht.readHumidity() : dht.readTemperature();
+  vTaskPrioritySet(nullptr, prio);
+  return v;
+}
+#endif
 
 #if SENSOR_TYPE == 3 || SENSOR_TYPE == 4
 // Напруга на аналоговому вході, В. У симуляторі АЦП ідеально лінійний,
@@ -92,9 +106,9 @@ void sensorUpdate(uint32_t now) {
   float v;
   // TODO (Л2, завдання 4): читання датчика свого варіанта.
   #if SENSOR_TYPE == 1
-    v = dht.readTemperature();
+    v = dhtRead(false);
   #elif SENSOR_TYPE == 2
-    v = dht.readHumidity();
+    v = dhtRead(true);
   #elif SENSOR_TYPE == 3
     // Рівняння з коефіцієнтом B (п. 2.1.5): 1/T = 1/T25 + ln(R/R25)/B, T — у кельвінах.
     float r = dividerResistance();

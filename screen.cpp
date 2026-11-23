@@ -21,6 +21,7 @@
 #endif
 
 // TODO (Л3, завдання 4): сторінка 4 — стан автомата і зв'язку з брокером (п. 3.2.2 методички):
+// Сторінка 4 — стан автомата і зв'язку з брокером (п. 3.2.2 методички):
 //   OLED — стан MQTT, назва сценарію, стан автомата великим шрифтом, скільки секунд до переходу;
 //   LCD  — стан автомата і "MQTT"/"----" у першому рядку, "left Ns" (або SAFE / FROZEN) у другому;
 //   TM1637 — номер стану, двокрапка, секунди до переходу; риска в другому розряді, якщо немає MQTT.
@@ -106,6 +107,15 @@ static void draw(uint8_t p, const UiData& d) {
       if (d.apiValid) oled.printf("Age: %lu s", (unsigned long)d.apiAgeS);
       else            oled.print("No data yet");
       break;
+    case 4:
+      oled.printf("MQTT: %.10s", d.mqttState);
+      oled.setCursor(0, 30);
+      oled.setTextSize(2);
+      oled.print(d.fsmState);
+      oled.setTextSize(1);
+      oled.setCursor(0, 52);
+      oled.printf("%s %lus", d.scenario, (unsigned long)d.fsmLeftS);
+      break;
   }
   oled.display();
 }
@@ -137,6 +147,11 @@ static void draw(uint8_t p, const UiData& d) {
     formatApi(d, valueBuf, sizeof(valueBuf));
     snprintf(a, sizeof(a), "%.16s", d.apiName);
     snprintf(b, sizeof(b), "%s%s %lus", valueBuf, d.apiUnit, (unsigned long)d.apiAgeS);
+  } else {
+    snprintf(a, sizeof(a), "FSM %.16s", d.fsmState);
+    if (d.fsmSafe) snprintf(b, sizeof(b), "SAFE");
+    else if (d.fsmFrozen) snprintf(b, sizeof(b), "FROZEN");
+    else snprintf(b, sizeof(b), "MQTT %lus", (unsigned long)d.fsmLeftS);
   }
   line(0, a);
   line(1, b);
@@ -160,7 +175,11 @@ static void draw(uint8_t p, const UiData& d) {
     int hhmm = (d.timeOk && d.clock[0] != '-') ? atoi(d.clock) * 100 + atoi(d.clock + 3) : -1;
     if (hhmm < 0) seg.setSegments(DASHES);
     else seg.showNumberDecEx(hhmm, 0b01000000, true);
-  }   else if (p == 3) showValue(d.apiValue, d.apiOk || d.apiValid);
+  } else if (p == 3) showValue(d.apiValue, d.apiOk || d.apiValid);
+  else {
+    int value = ((int)d.fsmIndex * 100) + (int)constrain(d.fsmLeftS, 0UL, 99UL);
+    seg.showNumberDec(value, false);
+  }
 }
 #endif
 

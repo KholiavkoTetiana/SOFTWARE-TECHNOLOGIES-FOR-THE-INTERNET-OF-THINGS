@@ -23,7 +23,7 @@ const char* healthResetReason() {
 }
 
 void healthBegin() {
-  Serial.printf("BOOT: reason=%s\n", healthResetReason());
+  Serial.printf("BOOT: reason=%s\r\n", healthResetReason());
   // TODO (Л3, завдання 7): сторожовий таймер задач (п. 3.1.11 методички).
   //   Ядро вже створило TWDT (5 с, з перезапуском), але за жодною задачею він не стежить.
   //   1) esp_task_wdt_reconfigure() з тайм-аутом WDT_TIMEOUT_S, trigger_panic = true
@@ -31,12 +31,20 @@ void healthBegin() {
   //   2) esp_task_wdt_add(nullptr) — підписати задачу loopTask (у ній виконуються setup() і loop());
   //   3) журнал "WDT: ON timeout=<с>s".
   //   Не забудьте підписати й задачу mqtt (mqtt.cpp) і скидати таймер у healthFeed().
-  Serial.println("WDT: OFF");
+  esp_task_wdt_config_t config = {
+    .timeout_ms = WDT_TIMEOUT_S * 1000,
+    .idle_core_mask = 1,
+    .trigger_panic = true
+  };
+  esp_task_wdt_reconfigure(&config);
+  esp_task_wdt_add(nullptr);
+  Serial.printf("WDT: ON timeout=%ds\r\n", WDT_TIMEOUT_S);
 }
 
 // TODO (Л3, завдання 7): «я живий» — скинути сторожовий таймер поточної задачі.
 // Поки задача не підписана, викликати esp_task_wdt_reset() не можна: ядро засипле журнал помилками.
-void healthFeed() {}
+// Скидання виконується тільки для задач, які підписані на TWDT.
+void healthFeed() { esp_task_wdt_reset(); }
 
 void healthHeap(HeapInfo& h) {
   h.freeBytes = ESP.getFreeHeap();
@@ -48,10 +56,10 @@ void healthCheckHeap() {
   uint32_t f = ESP.getFreeHeap();
   if (!heapLow && f < HEAP_WARN_BYTES) {
     heapLow = true;
-    Serial.printf("HEAP: LOW free=%lu min=%lu\n", (unsigned long)f, (unsigned long)ESP.getMinFreeHeap());
+    Serial.printf("HEAP: LOW free=%lu min=%lu\r\n", (unsigned long)f, (unsigned long)ESP.getMinFreeHeap());
   } else if (heapLow && f > HEAP_OK_BYTES) {
     heapLow = false;
-    Serial.printf("HEAP: OK free=%lu\n", (unsigned long)f);
+    Serial.printf("HEAP: OK free=%lu\r\n", (unsigned long)f);
   }
 }
 
