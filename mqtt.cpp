@@ -14,12 +14,17 @@ static const bool CLEAN_SESSION = true;
 static const uint32_t BACKOFF_MIN_MS   = 1000;    // перша пауза після невдалої спроби
 static const uint32_t BACKOFF_MAX_MS   = 60000;   // більше не чекаємо
 static const uint16_t SOCKET_TIMEOUT_S = 5;       // скільки чекати CONNACK (типово 15 с)
-static const uint16_t BUFFER_SIZE      = 1024;    // типові 256 байт замалі для телеметрії
-static const char* const SUBSCRIPTIONS[] = { "led/set", "fsm/set", "config/set", "cmd" };
+static const uint16_t BUFFER_SIZE      = 1024;    // типові 256 байт замалі для телеметрії і Discovery
+// Топіки команд. Робота №4 додає сюди топіки своїх сутностей через mqttAddSubscription().
+static const uint8_t MAX_SUBS = 12;
+static const char* subscriptions[MAX_SUBS] = { "led/set", "fsm/set", "config/set", "cmd" };
+static uint8_t subCount = 4;
 
 struct OutMsg {
-  char topic[24];      // без префікса
-  char payload[512];
+  // Робота №4: повідомлення Discovery — до ≈ 650 байтів, а топік (без префікса) —
+  // "homeassistant/binary_sensor/<префікс>/<id>/config", до ≈ 75 символів.
+  char topic[80];      // без префікса
+  char payload[768];
   bool retain;
 };
 
@@ -74,7 +79,7 @@ static void onMessage(char* topic, uint8_t* payload, unsigned int len) {
 //   * LWT: топік <префікс>/status, повідомлення "offline", QoS 1, retain — і CLEAN_SESSION
 //     (перевантаження client.connect(id, user, pass, willTopic, willQos, willRetain, willMessage, clean));
 //   * одразу після підключення — «народження»: "online" у той самий топік, retain;
-//   * підписки на SUBSCRIPTIONS з QoS SUB_QOS.
+//   * підписки на subscriptions[0 … subCount-1] з QoS SUB_QOS.
 // Заглушка нижче підключається без LWT і підписується з QoS 0.
 static bool connectOnce(uint32_t& tookMs) {
   xSemaphoreTake(lock, portMAX_DELAY);
@@ -89,9 +94,9 @@ static bool connectOnce(uint32_t& tookMs) {
   tookMs = millis() - t0;
   if (!ok) return false;
 
-  for (const char* sub : SUBSCRIPTIONS) {
-    char t[64];
-    fullTopic(t, sizeof(t), sub);
+  for (uint8_t i = 0; i < subCount; i++) {
+    char t[96];
+    fullTopic(t, sizeof(t), subscriptions[i]);
     client.subscribe(t, SUB_QOS);
   }
   client.publish(willTopic, "online", true);
@@ -101,7 +106,7 @@ static bool connectOnce(uint32_t& tookMs) {
 static void sendQueued() {
   OutMsg m;
   for (int i = 0; i < 4 && xQueueReceive(outQueue, &m, 0) == pdTRUE; i++) {
-    char t[64];
+    char t[112];
     fullTopic(t, sizeof(t), m.topic);
     bool ok = client.publish(t, m.payload, m.retain);
     xSemaphoreTake(lock, portMAX_DELAY);
@@ -231,7 +236,8 @@ void mqttBegin() {
 
 bool mqttPublish(const char* sub, const char* payload, bool retain) {
   bool ok = false;
-  if (state == MqttState::ONLINE && strlen(payload) < sizeof(OutMsg::payload)) {
+  if (state == MqttState::ONLINE && strlen(payload) < sizeof(OutMsg::payload) &&
+      strlen(sub) < sizeof(OutMsg::topic)) {           // обрізаний топік — це чужий топік: не надсилаємо
     OutMsg m;
     strlcpy(m.topic, sub, sizeof(m.topic));
     strlcpy(m.payload, payload, sizeof(m.payload));
@@ -281,3 +287,12 @@ void mqttSetBroker(const char* h, uint16_t p) {
 }
 
 UBaseType_t mqttStackFree() { return task ? uxTaskGetStackHighWaterMark(task) : 0; }
+
+// ----- Робота №4 -----
+bool mqttAddSubscription(const char* sub) {
+  if (task || subCount >= MAX_SUBS) return false;   // лише до запуску задачі mqtt
+  subscriptions[subCount++] = sub;                   // рядок має жити весь час роботи (літерал)
+  return true;
+}
+
+UBaseType_t mqttQueueSpace() { return outQueue ? uxQueueSpacesAvailable(outQueue) : 0; }

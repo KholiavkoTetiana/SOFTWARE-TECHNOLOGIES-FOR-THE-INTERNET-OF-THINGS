@@ -1,8 +1,8 @@
-// ПТІР · Лабораторна робота №3 — ПЛК з MQTT, автоматом станів і сторожовим таймером (шаблон).
-// Основа — роботи №1–2: світлодіод із ШІМ, кнопка з жестами, Wi-Fi, час, дані з інтернету, датчик і дисплей.
-// Додано: MQTT (телеметрія, стан, команди, конфігурація, LWT) у задачі mqtt, автомат станів об'єкта
-// (fsm.cpp), сторожовий таймер і контроль пам'яті (health.cpp).
-// Позначки TODO (Л3, …) — завдання цієї роботи; позначки попередніх робіт — у вашому проєкті вже зроблено.
+// ПТІР · Лабораторна робота №4 — ПЛК під керуванням Home Assistant (шаблон).
+// Основа — роботи №1–3: світлодіод із ШІМ, кнопка з жестами, Wi-Fi, час, дані з інтернету, датчик,
+// дисплей, MQTT (телеметрія, команди, конфігурація, LWT), автомат станів, сторожовий таймер.
+// Додано: MQTT Discovery (ha.cpp), події жестів, сутності набору варіанта, реакція на перезапуск HA.
+// Позначки TODO (Л4, …) — завдання цієї роботи; позначки попередніх робіт — у вашому проєкті вже зроблено.
 #include "board.h"
 #include "variant.h"
 #include "led.h"
@@ -13,6 +13,7 @@
 #include "mqtt.h"
 #include "fsm.h"
 #include "health.h"
+#include "ha.h"
 #include <ArduinoJson.h>
 
 enum class Mode : uint8_t { OFF, ON, BLINK, BREATH };
@@ -21,6 +22,11 @@ static const char* MODE_NAMES[] = { "OFF", "ON", "BLINK", "BREATH" };
 static Mode mode = Mode::OFF;
 static float brightness = 100;   // %
 // TODO (Л1, завдання 4): додайте змінні, потрібні вашій схемі жестів (улюблена яскравість, блокування тощо).
+
+// Робота №4: час від запуску прошивки. millis() — системний таймер, і в симуляторі (перевірено на C3)
+// він після ESP.restart() не скидається: «час роботи» рахуємо від моменту старту setup().
+static uint32_t bootMs = 0;
+static uint32_t uptimeMs() { return millis() - bootMs; }
 
 // ---------- Патерн режиму BLINK: тривалості [увімк, вимк, увімк, вимк, …], мс ----------
 // TODO (Л1, завдання 2): замініть приклад на патерн BLINK_PATTERN з вашого варіанта (таблиця патернів у методичці).
@@ -59,9 +65,17 @@ static void setBrightness(float b, bool report = true) {
 }
 
 // ---------- Жести → дії (Варіант 20: Схема 2) ----------
+static void publishGesture(Gesture g);   // робота №4, нижче
+
 static void onGesture(Gesture g) {
-  if (g != Gesture::HOLD && g != Gesture::LONG_END)
+  if (g != Gesture::HOLD && g != Gesture::LONG_END) {
     Serial.printf("[L1] GESTURE: %s\r\n", gestureName(g));
+    publishGesture(g);                     // робота №4: жест — подія для HA
+  }
+
+  // TODO (Л4, завдання 4, набір із блокуванням — KIT_LOCK): якщо кнопку заблоковано з HA, жести не
+  //   керують пристроєм: для CLICK / DOUBLE / LONG — рядок "LOCKED" у журнал і return (подія для HA вже пішла).
+  //   Для схеми жестів 4 довге натискання й далі перемикає блокування.
 
   switch (g) {
     case Gesture::CLICK:
@@ -312,7 +326,7 @@ static void publishTelemetry() {
   if (netLocalTime(t)) strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &t);
 
   d["seq"] = ++telemetrySeq;             // пропуски в seq = втрачені повідомлення (QoS 0!)
-  d["uptime"] = millis() / 1000;
+  d["uptime"] = uptimeMs() / 1000;
   // TODO (Л3, завдання 3): решта полів телеметрії — таблиця 3.29 методички
   //   (student, time, rssi, led, bright, fsm, sensor, api, heap, heapMin, wifiLost, mqttLost
   //   і name, якщо це ваш додатковий параметр). Значень, яких ще немає, — null, а не 0.
@@ -330,6 +344,10 @@ static void publishTelemetry() {
   d["heapMin"] = h.minFree;
   d["wifiLost"] = netReconnects();
   d["mqttLost"] = ms.losses;
+
+  // TODO (Л4, завдання 4, набір з оновленням даних — KIT_FETCH): поле api_at — коли отримано останнє значення
+  //   з інтернету, ISO 8601 в UTC ("2026-09-21T18:30:05Z"; gmtime_r + strftime), або null, якщо значення ще
+  //   немає чи годинник не синхронізовано.
 
   char buf[512];
   size_t n = serializeJson(d, buf, sizeof(buf));
@@ -355,7 +373,10 @@ static void checkTelemetry() {
 static void publishInfo() {
   JsonDocument d;
   d["prefix"] = STUDENT_PREFIX;
-  d["fw"] = "lab3";
+  d["fw"] = "lab4";
+  d["kit"] = HA_KIT;
+  d["automation"] = AUTOMATION;
+  d["discovery"] = haDiscoveryPrefix();
   // TODO (Л3, завдання 3): решта полів — таблиця 3.30 методички (student, variant, board, target,
   //   scenario, delivery, policy, reset, ip, client).
   d["student"] = STUDENT_NAME;
@@ -368,18 +389,62 @@ static void publishInfo() {
   d["reset"] = healthResetReason();
   d["ip"] = netIp();
   d["client"] = mqttClientId();
-  char buf[384];
+  char buf[512];
   serializeJson(d, buf, sizeof(buf));
   mqttPublish("info", buf, true);
 }
 
+// ====================== Робота №4: Home Assistant ======================
+
+// Жест — подія для сутності event: {"event_type":"click"}. Не retained: подія, а не стан.
+static void publishGesture(Gesture g) {
+  // TODO (Л4, завдання 3): CLICK → "click", DOUBLE → "double", LONG → "long" (HOLD і LONG_END — ні);
+  //   якщо є зв'язок з брокером — mqttPublish("button/event", "{\"event_type\":\"click\"}", false).
+  (void)g;
+}
+
+// Стан сутностей набору — retained, при кожній зміні з будь-якого джерела (HA, Serial, кнопка).
+static void publishKit(bool force) {
+  // TODO (Л4, завдання 4): для свого набору (KIT_SCREEN, KIT_PAGE, KIT_LOCK) — як publishLed():
+  //   запам'ятати останнє опубліковане значення і публікувати, лише якщо змінилось (або force):
+  //   screen/state — ON | OFF (screenEnabled()), page/state — auto | 1…4 (screenPageSetting()),
+  //   lock/state — ON | OFF.
+  (void)force;
+}
+
+// Після Discovery (і після перезапуску HA): повний стан пристрою, щоб HA не чекав змін.
 // Після кожного (пере)підключення: повний стан пристрою, щоб підписники не чекали змін.
 static void syncAll(uint32_t now) {
   publishInfo();
   publishLed(now, true);
   publishFsm();
   publishConfig();
+  publishKit(true);
   publishTelemetry();
+  Serial.println("HA: SYNC");
+}
+
+static void printPage() {
+  if (screenPageSetting() > 0) Serial.printf("[L2] PAGE: %d\r\n", screenPageSetting());
+  else                         Serial.println("[L2] PAGE: AUTO");
+}
+
+// Чи це топік команди сутності набору (screen/set, page/set, lock/set)?
+static bool kitTopic(const char* topic) {
+  return (KIT_SCREEN && !strcmp(topic, "screen/set")) || (KIT_PAGE && !strcmp(topic, "page/set")) ||
+         (KIT_LOCK && !strcmp(topic, "lock/set"));
+}
+
+// Команди сутностей набору: ON | OFF для перемикачів, auto | 1…4 для сторінки.
+static bool kitCommand(const char* topic, const char* p, char* err, size_t errLen) {
+  // TODO (Л4, завдання 4): для свого набору —
+  //   screen/set: ON | OFF → screenSetEnabled(), рядок "SCREEN: ON|OFF";
+  //   page/set:   auto | 1…screenPages() → screenSetPage(), рядок printPage();
+  //   lock/set:   ON | OFF → змінна блокування, рядок "LOCK: ON|OFF".
+  //   Неправильне значення — текст в err ("expected ON or OFF") і false: оператор побачить його в reply.
+  (void)topic; (void)p;
+  snprintf(err, errLen, "not implemented");
+  return false;
 }
 
 // ---------- Вхідні повідомлення MQTT ----------
@@ -404,6 +469,8 @@ static bool serviceCommand(const char* p, char* err, size_t errLen) {
     restartAt = millis();
     return true;
   }
+  // TODO (Л4, завдання 4, KIT_FETCH): команда "fetch" (кнопка «Оновити дані» в HA) — netFetchNow()
+  //   і рядок "API: REQUESTED".
   snprintf(err, errLen, "unknown: ping | telemetry | restart");
   return false;
 }
@@ -412,10 +479,16 @@ static void handleMqtt() {
   MqttMsg m;
   while (mqttNextMessage(m)) {
     Serial.printf("MQTT: RX %s %s\r\n", m.topic, m.payload);
+    if (!strcmp(m.topic, "homeassistant/status")) {   // birth / will самого HA — не команда, без reply
+      haStatus(m.payload);
+      continue;
+    }
     if (!m.payload[0]) continue;          // порожнє повідомлення — хтось видалив retained, це не команда
     char err[64] = "";
     bool ok;
-    if (!strcmp(m.topic, "led/set")) {
+    if (kitTopic(m.topic)) {
+      ok = kitCommand(m.topic, m.payload, err, sizeof(err));
+    } else if (!strcmp(m.topic, "led/set")) {
       ok = ledCommand(m.payload, err, sizeof(err));
       if (!ok) Serial.printf("[L1] LED: ERROR %s\r\n", err);
     } else if (!strcmp(m.topic, "fsm/set")) {
@@ -444,7 +517,7 @@ static void reportMqtt(uint32_t now) {
       case MqttEventType::CONNECTED:
         Serial.printf("MQTT: OK t=%dms qos=%u session=%s\r\n", e.code, mqttSubQos(),
                       mqttCleanSession() ? "clean" : "persistent");
-        syncAll(now);
+        haAnnounce();                      // робота №4: спершу Discovery, стан — після нього (haTakeSync)
         break;
       case MqttEventType::FAILED:
         Serial.printf("MQTT: FAIL rc=%d retry=%lums\r\n", e.code, (unsigned long)e.retryMs);
@@ -465,6 +538,8 @@ static void reportMqtt(uint32_t now) {
 
 // ---------- Команди через Serial ----------
 static void printStatus() {
+  HaStats hs;
+  haStats(hs);
   ApiResult a;
   netApi(a);
   char clk[9];
@@ -473,10 +548,10 @@ static void printStatus() {
                 "pwm=%dHz/%dbit curve=%d duty=%lu/%lu uptime=%lums heap=%lu btnStack=%u "
                 "net=%s ip=%s rssi=%d retries=%lu time=%s display=\"%s\" sensor=\"%s\" "
                 "%s=%.2f%s errs=%lu api=\"%s\" value=%.4f%s ok=%lu fail=%lu last=%lums netStack=%u "
-                "mqtt=%s fsm=%s scenario=%s mqttStack=%u\r\n",
+                "mqtt=%s fsm=%s scenario=%s mqttStack=%u ha=%s kit=%d\r\n",
                 BOARD_NAME, BUILD_TARGET, MODE_NAMES[(int)mode], brightness, GESTURE_SCHEME, BLINK_PATTERN,
                 PWM_FREQ_HZ, PWM_RES_BITS, BRIGHT_CURVE, (unsigned long)ledDuty(), (unsigned long)ledMaxDuty(),
-                (unsigned long)millis(), (unsigned long)ESP.getFreeHeap(), (unsigned)buttonStackFree(),
+                (unsigned long)uptimeMs(), (unsigned long)ESP.getFreeHeap(), (unsigned)buttonStackFree(),
                 netStateName(), netIp(), netRssi(), (unsigned long)netReconnects(), clk,
                 screenPart(), sensorPart(),
                 sensorName(), sensorValid() ? sensorValue() : NAN, sensorUnit(), (unsigned long)sensorErrors(),
@@ -484,7 +559,7 @@ static void printStatus() {
                 (unsigned long)a.okCount, (unsigned long)a.failCount, (unsigned long)a.durationMs,
                 (unsigned)netStackFree(),
                 mqttOnline() ? "ONLINE" : "OFFLINE", fsmStateName(), fsmScenarioName(),
-                (unsigned)mqttStackFree());
+                (unsigned)mqttStackFree(), haLinkName(hs.ha), HA_KIT);
 }
 
 static void printNet() {
@@ -523,12 +598,22 @@ static void printFsm() {
                 LINK_POLICY, fsmParamName(), fsmParam(), fsmCommandList());
 }
 
+static void printHa() {
+  HaStats h;
+  haStats(h);
+  Serial.printf("HA prefix=%s ha=%s entities=%u announces=%lu bytes=%lu max=%u t=%lums kit=%d "
+                "screen=%d page=%d lock=%d fetch=%d automation=%d\r\n",
+                haDiscoveryPrefix(), haLinkName(h.ha), h.entities, (unsigned long)h.announces,
+                (unsigned long)h.bytes, h.maxBytes, (unsigned long)h.tookMs, HA_KIT,
+                KIT_SCREEN, KIT_PAGE, KIT_LOCK, KIT_FETCH, AUTOMATION);
+}
+
 static void printDiag() {
   HeapInfo h;
   healthHeap(h);
   Serial.printf("DIAG uptime=%lus reset=%s heap=%lu heapMin=%lu maxBlock=%lu loopStack=%u btnStack=%u "
                 "fetchStack=%u mqttStack=%u wdt=%ds\r\n",
-                (unsigned long)(millis() / 1000), healthResetReason(), (unsigned long)h.freeBytes,
+                (unsigned long)(uptimeMs() / 1000), healthResetReason(), (unsigned long)h.freeBytes,
                 (unsigned long)h.minFree, (unsigned long)h.maxBlock,
                 (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)buttonStackFree(),
                 (unsigned)netStackFree(), (unsigned)mqttStackFree(), WDT_TIMEOUT_S);
@@ -553,6 +638,7 @@ static void handleCommand(char* line) {
     Serial.println("         net [on|off] | time | sensor | fetch | page <1..4|auto> | screen <on|off>");
     Serial.println("         mqtt | pub | broker <host> [port] | broker default");
     Serial.println("         fsm [команда] | config [JSON] | diag | hang | restart");
+    Serial.println("         ha | ha list | ha announce | ha clear | press <click|double|long>");
     Serial.printf("Автомат %s: %s\r\n", fsmScenarioName(), fsmCommandList());
   } else if (!strcmp(cmd, "status")) {
     printStatus();
@@ -626,6 +712,17 @@ static void handleCommand(char* line) {
       serializeJson(d, buf, sizeof(buf));
       Serial.printf("CONFIG %s\r\n", buf);
     }
+  } else if (!strcmp(cmd, "press") && arg) {    // робота №4: жест без кнопки — для перевірки автоматизацій
+    if (!strcmp(arg, "click"))       onGesture(Gesture::CLICK);
+    else if (!strcmp(arg, "double")) onGesture(Gesture::DOUBLE);
+    else if (!strcmp(arg, "long"))   onGesture(Gesture::LONG);
+    else Serial.println("ERROR: press click|double|long");
+  } else if (!strcmp(cmd, "ha")) {
+    if (!arg) printHa();
+    else if (!strcmp(arg, "list")) haList();
+    else if (!strcmp(arg, "announce")) haAnnounce();
+    else if (!strcmp(arg, "clear")) haClear();
+    else Serial.println("ERROR: ha [list|announce|clear]");
   } else if (!strcmp(cmd, "diag")) {
     printDiag();
   } else if (!strcmp(cmd, "hang")) {
@@ -660,9 +757,10 @@ static void pollSerial() {
 // ---------- setup / loop ----------
 void setup() {
   Serial.begin(115200);
+  bootMs = millis();                     // робота №4: відлік часу роботи
   delay(500);   // єдина затримка: даємо USB-Serial піднятися (лише під час старту)
   Serial.println();
-  Serial.println("=== ПТІР · Лабораторна робота №3 ===");
+  Serial.println("=== ПТІР · Лабораторна робота №4 ===");
   Serial.printf("Студент: %s | префікс: %s | варіант: %d\r\n", STUDENT_NAME, STUDENT_PREFIX, VARIANT_NO);
   if (!strcmp(STUDENT_PREFIX, "prizvyshche0101"))   // дані студента ще не заповнено
     Serial.println("УВАГА: задайте STUDENT_NAME і STUDENT_PREFIX у variant.h");
@@ -673,6 +771,8 @@ void setup() {
                 DISPLAY_TYPE, SENSOR_TYPE, API_SOURCE, API_PERIOD_S, FAIL_POLICY);
   Serial.printf("Варіант: сценарій %d, доставка %d, політика %d, параметр %d, телеметрія %d с\r\n",
                 SCENARIO, DELIVERY, LINK_POLICY, EXTRA_PARAM, TELEMETRY_S);
+  Serial.printf("Варіант: набір сутностей %d, автоматизація %d, Discovery %s\r\n", HA_KIT, AUTOMATION,
+                haDiscoveryPrefix());
   healthBegin();                         // першим: причина скидання і сторожовий таймер
 
   ledBegin();
@@ -685,6 +785,17 @@ void setup() {
   netBegin();
   Serial.printf("[L2] API: %s <%s>\r\n", apiName(), apiUrl());
   fsmBegin();
+  // робота №4: ще кілька топіків команд — до запуску задачі mqtt
+  mqttAddSubscription("homeassistant/status");   // birth / will самого HA
+#if KIT_SCREEN
+  mqttAddSubscription("screen/set");
+#endif
+#if KIT_PAGE
+  mqttAddSubscription("page/set");
+#endif
+#if KIT_LOCK
+  mqttAddSubscription("lock/set");
+#endif
   mqttBegin();
 
   setMode(Mode::OFF);
@@ -779,6 +890,10 @@ void loop() {
   }
   if (fsmTakeChanged()) publishFsm();
   publishLed(now, false);
+  // робота №4
+  haUpdate(now);                         // Discovery — порціями, поки є місце в черзі
+  if (haTakeSync()) syncAll(now);        // Discovery опубліковано, HA встиг підписатися
+  publishKit(false);
   checkTelemetry();
   healthCheckHeap();
   if (restartAt && millis() - restartAt >= 500) ESP.restart();   // дати відповіді піти в мережу

@@ -44,3 +44,7 @@ void        mqttSetBroker(const char* host, uint16_t port);   // для експ
 uint8_t     mqttSubQos();
 bool        mqttCleanSession();
 UBaseType_t mqttStackFree();
+
+// ----- Додано в роботі №4 -----
+bool        mqttAddSubscription(const char* sub);   // ще один топік команд (до mqttBegin())
+UBaseType_t mqttQueueSpace();                       // скільки вільних місць у черзі публікації

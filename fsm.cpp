@@ -27,6 +27,15 @@ static const int PARAM_MIN = 10, PARAM_MAX = 300;
 static int param = 30;
 static LedSignal ledReq = SIGNALS[IDLE];
 
+// Опис для Home Assistant (робота №4): назва об'єкта, параметр і кнопки команд.
+// TODO (Л4, завдання 2): для свого сценарію — назва об'єкта, назва й одиниця параметра ("s" або "%")
+//   і кнопка на кожну команду з таблиці сценарію (для ліфта — "call 1", "call 2", "call 3").
+static const char* OBJ_LABEL = "Сходове світло";
+static const char* PARAM_LABEL = "Тривалість світла";
+static const char* PARAM_UNIT = "s";
+static const FsmButton BUTTONS[] = {       // { id для entity_id, що надіслати в fsm/set, назва кнопки }
+  { "press", "press", "Увімкнути світло" }, { "off", "off", "Вимкнути світло" } };
+
 static uint32_t timeoutMs(uint8_t s) {
   switch (s) {
     case FILL: return 5000;
@@ -179,3 +188,14 @@ int fsmParam() { return param; }
 int fsmParamMin() { return PARAM_MIN; }
 int fsmParamMax() { return PARAM_MAX; }
 void fsmSetParam(int v) { param = v; changed = true; }
+
+// ----- Робота №4 -----
+uint8_t fsmStateCount() { return N_STATES; }
+const char* fsmStateNameAt(uint8_t i) { return i < N_STATES ? NAMES[i] : ""; }
+uint8_t fsmButtons(const FsmButton*& list) {
+  list = BUTTONS;
+  return sizeof(BUTTONS) / sizeof(BUTTONS[0]);
+}
+const char* fsmObjectLabel() { return OBJ_LABEL; }
+const char* fsmParamLabel() { return PARAM_LABEL; }
+const char* fsmParamUnit() { return PARAM_UNIT; }

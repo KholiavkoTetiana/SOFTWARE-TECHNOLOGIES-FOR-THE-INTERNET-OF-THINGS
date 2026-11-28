@@ -36,3 +36,18 @@ int         fsmParam();
 int         fsmParamMin();
 int         fsmParamMax();
 void        fsmSetParam(int v);                             // межі перевіряє той, хто викликає
+
+// ----- Додано в роботі №4: опис автомата для Home Assistant (MQTT Discovery) -----
+// Кнопка HA для команди автомата: id — частина entity_id, payload — що надсилається в fsm/set.
+struct FsmButton {
+  const char* id;
+  const char* payload;
+  const char* label;       // назва кнопки в HA
+};
+
+uint8_t     fsmStateCount();
+const char* fsmStateNameAt(uint8_t i);                      // назви станів — варіанти сенсора enum
+uint8_t     fsmButtons(const FsmButton*& list);             // кнопки команд сценарію
+const char* fsmObjectLabel();                               // назва об'єкта українською ("Світлофор")
+const char* fsmParamLabel();                                // назва параметра сценарію українською
+const char* fsmParamUnit();                                 // одиниця параметра: "s" або "%"
