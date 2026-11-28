@@ -169,7 +169,7 @@ void netUpdate(uint32_t now) {
       WiFi.begin(WIFI_SSID, WIFI_PASS);
       state = NetState::CONNECTING;
       stateSince = now;
-      Serial.printf("[L2] WIFI: CONNECTING ssid=%s\r\n", WIFI_SSID);
+      Serial.printf("WIFI: CONNECTING ssid=%s\r\n", WIFI_SSID);
       break;
 
     case NetState::CONNECTING:
@@ -178,7 +178,7 @@ void netUpdate(uint32_t now) {
         strncpy(ipText, WiFi.localIP().toString().c_str(), sizeof(ipText) - 1);
         state = NetState::ONLINE;
         stateSince = now;
-        Serial.printf("[L2] WIFI: OK ip=%s rssi=%d ch=%d t=%lums\r\n", ipText, WiFi.RSSI(),
+        Serial.printf("WIFI: OK ip=%s rssi=%d ch=%d t=%lums\r\n", ipText, WiFi.RSSI(),
                       WiFi.channel(), (unsigned long)took);
         configTzTime(TZ_KYIV, NTP_1, NTP_2);
         ntpStarted = true;
@@ -189,7 +189,7 @@ void netUpdate(uint32_t now) {
         WiFi.disconnect();
         state = NetState::WAITING;
         stateSince = now;
-        Serial.println("[L2] WIFI: FAIL timeout");
+        Serial.println("WIFI: FAIL timeout");
       }
       break;
 
@@ -199,7 +199,7 @@ void netUpdate(uint32_t now) {
         state = NetState::WAITING;
         stateSince = now;
         timeOk = false;
-        Serial.printf("[L2] WIFI: LOST n=%lu\r\n", (unsigned long)reconnects);
+        Serial.printf("WIFI: LOST n=%lu\r\n", (unsigned long)reconnects);
         break;
       }
 
@@ -211,7 +211,7 @@ void netUpdate(uint32_t now) {
           localtime_r(&tnow, &t);
           char buf[32];
           strftime(buf, sizeof(buf), "TIME: %Y-%m-%d %H:%M:%S %Z", &t);
-          Serial.printf("[L2] %s t=%lums\r\n", buf, (unsigned long)(now - ntpStartedAt));
+          Serial.printf("%s t=%lums\r\n", buf, (unsigned long)(now - ntpStartedAt));
         }
       }
 
