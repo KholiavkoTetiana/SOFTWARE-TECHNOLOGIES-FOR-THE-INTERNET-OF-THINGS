@@ -28,13 +28,16 @@ static int param = 30;
 static LedSignal ledReq = SIGNALS[IDLE];
 
 // Опис для Home Assistant (робота №4): назва об'єкта, параметр і кнопки команд.
-// TODO (Л4, завдання 2): для свого сценарію — назва об'єкта, назва й одиниця параметра ("s" або "%")
-//   і кнопка на кожну команду з таблиці сценарію (для ліфта — "call 1", "call 2", "call 3").
-static const char* OBJ_LABEL = "Сходове світло";
-static const char* PARAM_LABEL = "Тривалість світла";
+// Л4, завдання 2 (варіант 20, сценарій 3 — пральна машина): назва об'єкта, параметр wash_s (секунди)
+//   і кнопка на кожну команду з таблиці сценарію: start, pause, resume, stop.
+static const char* OBJ_LABEL = "Пральна машина";
+static const char* PARAM_LABEL = "Тривалість прання";
 static const char* PARAM_UNIT = "s";
 static const FsmButton BUTTONS[] = {       // { id для entity_id, що надіслати в fsm/set, назва кнопки }
-  { "press", "press", "Увімкнути світло" }, { "off", "off", "Вимкнути світло" } };
+  { "start",  "start",  "Старт" },
+  { "pause",  "pause",  "Пауза" },
+  { "resume", "resume", "Продовжити" },
+  { "stop",   "stop",   "Стоп" } };
 
 static uint32_t timeoutMs(uint8_t s) {
   switch (s) {

@@ -73,9 +73,7 @@ static void onGesture(Gesture g) {
     publishGesture(g);                     // робота №4: жест — подія для HA
   }
 
-  // TODO (Л4, завдання 4, набір із блокуванням — KIT_LOCK): якщо кнопку заблоковано з HA, жести не
-  //   керують пристроєм: для CLICK / DOUBLE / LONG — рядок "LOCKED" у журнал і return (подія для HA вже пішла).
-  //   Для схеми жестів 4 довге натискання й далі перемикає блокування.
+  // Л4, завдання 4: блокування кнопки (KIT_LOCK) — не в наборі варіанта 20 (HA_KIT 1: екран + сторінка).
 
   switch (g) {
     case Gesture::CLICK:
@@ -345,9 +343,7 @@ static void publishTelemetry() {
   d["wifiLost"] = netReconnects();
   d["mqttLost"] = ms.losses;
 
-  // TODO (Л4, завдання 4, набір з оновленням даних — KIT_FETCH): поле api_at — коли отримано останнє значення
-  //   з інтернету, ISO 8601 в UTC ("2026-09-21T18:30:05Z"; gmtime_r + strftime), або null, якщо значення ще
-  //   немає чи годинник не синхронізовано.
+  // Л4, завдання 4: поле api_at (KIT_FETCH) — не в наборі варіанта 20 (HA_KIT 1).
 
   char buf[512];
   size_t n = serializeJson(d, buf, sizeof(buf));
@@ -398,17 +394,41 @@ static void publishInfo() {
 
 // Жест — подія для сутності event: {"event_type":"click"}. Не retained: подія, а не стан.
 static void publishGesture(Gesture g) {
-  // TODO (Л4, завдання 3): CLICK → "click", DOUBLE → "double", LONG → "long" (HOLD і LONG_END — ні);
-  //   якщо є зв'язок з брокером — mqttPublish("button/event", "{\"event_type\":\"click\"}", false).
-  (void)g;
+  // CLICK → "click", DOUBLE → "double", LONG → "long"; HOLD і LONG_END — не події для HA.
+  const char* type = nullptr;
+  switch (g) {
+    case Gesture::CLICK:  type = "click";  break;
+    case Gesture::DOUBLE: type = "double"; break;
+    case Gesture::LONG:   type = "long";   break;
+    default: return;
+  }
+  if (!mqttOnline()) return;
+  JsonDocument d;
+  d["event_type"] = type;
+  char buf[48];
+  serializeJson(d, buf, sizeof(buf));
+  mqttPublish("button/event", buf, false);
 }
 
 // Стан сутностей набору — retained, при кожній зміні з будь-якого джерела (HA, Serial, кнопка).
 static void publishKit(bool force) {
-  // TODO (Л4, завдання 4): для свого набору (KIT_SCREEN, KIT_PAGE, KIT_LOCK) — як publishLed():
-  //   запам'ятати останнє опубліковане значення і публікувати, лише якщо змінилось (або force):
-  //   screen/state — ON | OFF (screenEnabled()), page/state — auto | 1…4 (screenPageSetting()),
-  //   lock/state — ON | OFF.
+  // Набір 1 (варіант 20): screen/state — ON | OFF, page/state — auto | 1…4. Retained; публікуємо, лише
+  // якщо значення змінилось (з HA, Serial чи кнопки) або force (після Discovery).
+  if (!mqttOnline()) return;             // після підключення стан опублікує syncAll()
+#if KIT_SCREEN
+  static int8_t lastScreen = -1;
+  int8_t scr = screenEnabled() ? 1 : 0;
+  if ((force || scr != lastScreen) && mqttPublish("screen/state", scr ? "ON" : "OFF", true)) lastScreen = scr;
+#endif
+#if KIT_PAGE
+  static int8_t lastPage = -2;           // -1 — auto, 1…4 — сторінка; -2 — ще не публікували
+  int8_t pg = screenPageSetting();
+  if (force || pg != lastPage) {
+    char pb[8];
+    if (pg > 0) snprintf(pb, sizeof(pb), "%d", pg); else strlcpy(pb, "auto", sizeof(pb));
+    if (mqttPublish("page/state", pb, true)) lastPage = pg;
+  }
+#endif
   (void)force;
 }
 
@@ -437,13 +457,38 @@ static bool kitTopic(const char* topic) {
 
 // Команди сутностей набору: ON | OFF для перемикачів, auto | 1…4 для сторінки.
 static bool kitCommand(const char* topic, const char* p, char* err, size_t errLen) {
-  // TODO (Л4, завдання 4): для свого набору —
-  //   screen/set: ON | OFF → screenSetEnabled(), рядок "SCREEN: ON|OFF";
-  //   page/set:   auto | 1…screenPages() → screenSetPage(), рядок printPage();
-  //   lock/set:   ON | OFF → змінна блокування, рядок "LOCK: ON|OFF".
-  //   Неправильне значення — текст в err ("expected ON or OFF") і false: оператор побачить його в reply.
+  // Набір 1 (варіант 20): екран і сторінка. Неправильне значення — текст в err і false (оператор бачить reply).
+#if KIT_SCREEN
+  if (!strcmp(topic, "screen/set")) {
+    if (!strcasecmp(p, "ON") || !strcasecmp(p, "OFF")) {
+      screenSetEnabled(!strcasecmp(p, "ON"));
+      Serial.printf("SCREEN: %s\r\n", screenEnabled() ? "ON" : "OFF");
+      return true;
+    }
+    snprintf(err, errLen, "expected ON or OFF");
+    return false;
+  }
+#endif
+#if KIT_PAGE
+  if (!strcmp(topic, "page/set")) {
+    if (!strcasecmp(p, "auto")) {
+      screenSetPage(-1);
+      printPage();
+      return true;
+    }
+    char* end = nullptr;
+    long n = strtol(p, &end, 10);
+    if (*p && end && *end == '\0' && n >= 1 && n <= screenPages()) {
+      screenSetPage((int8_t)n);
+      printPage();
+      return true;
+    }
+    snprintf(err, errLen, "expected auto or 1..%u", (unsigned)screenPages());
+    return false;
+  }
+#endif
   (void)topic; (void)p;
-  snprintf(err, errLen, "not implemented");
+  snprintf(err, errLen, "unknown kit topic");
   return false;
 }
 
@@ -469,8 +514,7 @@ static bool serviceCommand(const char* p, char* err, size_t errLen) {
     restartAt = millis();
     return true;
   }
-  // TODO (Л4, завдання 4, KIT_FETCH): команда "fetch" (кнопка «Оновити дані» в HA) — netFetchNow()
-  //   і рядок "API: REQUESTED".
+  // Л4, завдання 4: команда "fetch" (KIT_FETCH) — не в наборі варіанта 20 (HA_KIT 1).
   snprintf(err, errLen, "unknown: ping | telemetry | restart");
   return false;
 }

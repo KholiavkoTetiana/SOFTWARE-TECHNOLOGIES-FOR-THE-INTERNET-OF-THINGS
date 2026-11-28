@@ -4,6 +4,7 @@
 #include "fsm.h"
 #include "screen.h"
 #include <ArduinoJson.h>
+#include <esp_random.h>
 
 // Топіки Discovery — під префіксом студента: <префікс>/homeassistant/…
 // Такий самий префікс задано в HA (параметри інтеграції MQTT → Discovery prefix), тож HA
@@ -21,10 +22,10 @@ struct Measure {
   uint8_t precision;         // скільки знаків після коми показувати
 };
 
-// TODO (Л4, завдання 2): назва, клас пристрою й одиниця для свого датчика і свого джерела даних
-//   (табл. 4.23 методички). Одиниця має бути саме такою, як вимагає клас: "°C", "%", "lx", "km/h", "µg/m³"…
+// Варіант 20: датчик 3 — NTC (табл. 4.23): Температура, temperature, °C, 1 знак;
+//   джерело 8 — курс ETH (табл. 4.24): «Курс ETH — USD», без класу (monetary не дозволяє state_class), USD, 0 знаків.
 static const Measure SENSOR = { "Температура", "temperature", "°C", 1 };
-static const Measure API = { "Дані з інтернету", nullptr, "", 1 };
+static const Measure API = { "Курс ETH — USD", nullptr, "USD", 0 };
 
 // ======================= Опис сутностей =======================
 // Кожна функція дописує поля, специфічні для своєї сутності. Спільні поля додає buildConfig().
@@ -88,19 +89,98 @@ static void rssi(JsonDocument& d) {
   d["entity_category"] = "diagnostic";
 }
 
-// TODO (Л4, завдання 2): решта базових сутностей (табл. 4.22 методички) — за зразком прикладів вище:
-//   * fsmState      — sensor, клас enum: options — назви всіх станів (fsmStateCount(), fsmStateNameAt()),
-//                     значення — поле state з fsm/state, усі поля fsm/state — атрибутами (json_attributes_topic);
-//   * fsmParam      — number: параметр сценарію (fsmParamName(), межі, fsmParamUnit()) через configNumber();
-//   * link          — binary_sensor «Зв'язок»: топік status, online/offline, клас connectivity, діагностика;
-//                     БЕЗ availability_topic (див. поле availability у таблиці ENTITIES);
-//   * uptime        — sensor «Час роботи»: поле uptime телеметрії, клас duration, одиниця "s", діагностика;
-//   * resetReason   — sensor «Причина запуску»: поле reset з info, діагностика;
-//   * restartButton — button «Перезапуск»: payload_press "restart" у ~/cmd, клас restart, категорія config;
-//   * сутність додаткового параметра роботи №3 (EXTRA_PARAM): text name, number api_s або select report
-//     + number delta.
-// TODO (Л4, завдання 3): gesture — event «Кнопка»: топік ~/button/event, event_types click, double, long.
-// TODO (Л4, завдання 4): сутності свого набору (KIT_SCREEN, KIT_PAGE, KIT_LOCK, KIT_FETCH — табл. 4.19).
+// Решта базових сутностей (табл. 4.22).
+// Стан автомата: sensor, клас enum; варіанти — назви станів; усі поля fsm/state — атрибути.
+static void fsmStateEntity(JsonDocument& d) {
+  d["name"] = fsmObjectLabel();
+  d["state_topic"] = "~/fsm/state";
+  d["value_template"] = "{{ value_json.state }}";
+  d["json_attributes_topic"] = "~/fsm/state";
+  d["device_class"] = "enum";
+  JsonArray opts = d["options"].to<JsonArray>();
+  for (uint8_t i = 0; i < fsmStateCount(); i++) opts.add(fsmStateNameAt(i));
+}
+
+// Параметр сценарію (wash_s): number через config/set, межі — з автомата.
+static void fsmParamEntity(JsonDocument& d) {
+  d["name"] = fsmParamLabel();
+  configNumber(d, fsmParamName(), fsmParamMin(), fsmParamMax(), 1, fsmParamUnit());
+}
+
+// «Зв'язок»: той самий status, що й LWT, але без availability_topic — недоступним не буває.
+static void linkEntity(JsonDocument& d) {
+  d["state_topic"] = "~/status";
+  d["payload_on"] = "online";
+  d["payload_off"] = "offline";
+  d["device_class"] = "connectivity";
+  d["entity_category"] = "diagnostic";
+}
+
+static void uptime(JsonDocument& d) {
+  d["state_topic"] = "~/telemetry";
+  d["value_template"] = "{{ value_json.uptime }}";
+  d["device_class"] = "duration";
+  d["unit_of_measurement"] = "s";
+  d["entity_category"] = "diagnostic";
+}
+
+static void resetReason(JsonDocument& d) {
+  d["state_topic"] = "~/info";             // info — retained, тож значення є одразу після підписки
+  d["value_template"] = "{{ value_json.reset }}";
+  d["entity_category"] = "diagnostic";
+}
+
+static void restartButton(JsonDocument& d) {
+  d["command_topic"] = "~/cmd";
+  d["payload_press"] = "restart";
+  d["device_class"] = "restart";
+  d["entity_category"] = "config";
+}
+
+// Додатковий параметр роботи №3 (варіант 20, EXTRA_PARAM 1): name — text, 1…20 символів [A-Za-z0-9_-].
+static void deviceName(JsonDocument& d) {
+  d["command_topic"] = "~/config/set";
+  d["command_template"] = "{{ {'name': value} | tojson }}";
+  d["state_topic"] = "~/config/state";
+  d["value_template"] = "{{ value_json.name }}";
+  d["min"] = 1;
+  d["max"] = 20;
+  d["pattern"] = "^[A-Za-z0-9_-]{1,20}$";
+  d["mode"] = "text";
+  d["entity_category"] = "config";
+}
+
+// Жести кнопки — подія без стану: {"event_type":"click"} у button/event (не retained).
+static void gesture(JsonDocument& d) {
+  d["state_topic"] = "~/button/event";
+  d["device_class"] = "button";
+  JsonArray types = d["event_types"].to<JsonArray>();
+  types.add("click");
+  types.add("double");
+  types.add("long");
+}
+
+// Набір 1 (варіант 20): екран і сторінка дисплея.
+#if KIT_SCREEN
+static void screenSwitch(JsonDocument& d) {
+  d["command_topic"] = "~/screen/set";
+  d["state_topic"] = "~/screen/state";
+  d["payload_on"] = "ON";
+  d["payload_off"] = "OFF";
+}
+#endif
+
+#if KIT_PAGE
+static void pageSelect(JsonDocument& d) {
+  static const char* const PAGE_OPTIONS[] = { "auto", "1", "2", "3", "4", "5", "6", "7", "8" };
+  d["command_topic"] = "~/page/set";
+  d["state_topic"] = "~/page/state";
+  JsonArray opts = d["options"].to<JsonArray>();
+  opts.add(PAGE_OPTIONS[0]);
+  for (uint8_t i = 1; i <= screenPages() && i < sizeof(PAGE_OPTIONS) / sizeof(PAGE_OPTIONS[0]); i++)
+    opts.add(PAGE_OPTIONS[i]);
+}
+#endif
 
 struct Entity {
   const char* component;   // тип сутності HA
@@ -116,9 +196,21 @@ static const Entity ENTITIES[] = {
   { "sensor", "api",         API.label,           apiValue,        true },
   { "number", "telemetry_s", "Період телеметрії", telemetryPeriod, true },
   { "sensor", "rssi",        "Сигнал Wi-Fi",      rssi,            true },
-  // TODO (Л4, завдання 2–4): рядки для решти сутностей. id — такі, як у табл. 4.22 методички
-  //   (fsm, param, gesture, link, uptime, reset, restart, name / api_s / report + delta, screen, page, lock,
-  //   fetch + api_at): за ними HA складає entity_id, а автоматизації й панель посилаються саме на них.
+  // id — такі, як у табл. 4.22: за ними HA складає entity_id, а автоматизації й панель посилаються саме на них.
+  { "sensor",        "fsm",     nullptr,                fsmStateEntity, true },   // назву дає fsmStateEntity()
+  { "number",        "param",   nullptr,                fsmParamEntity, true },   // назву дає fsmParamEntity()
+  { "event",         "gesture", "Кнопка",               gesture,      true  },
+  { "binary_sensor", "link",    "Зв'язок",              linkEntity,   false },
+  { "sensor",        "uptime",  "Час роботи",           uptime,       true  },
+  { "sensor",        "reset",   "Причина запуску",      resetReason,  true  },
+  { "button",        "restart", "Перезапуск",           restartButton, true },
+  { "text",          "name",    "Ім'я пристрою",        deviceName,   true  },   // EXTRA_PARAM 1
+#if KIT_SCREEN
+  { "switch",        "screen",  "Екран",                screenSwitch, true  },
+#endif
+#if KIT_PAGE
+  { "select",        "page",    "Сторінка дисплея",     pageSelect,   true  },
+#endif
 };
 static const uint8_t N_STATIC = sizeof(ENTITIES) / sizeof(ENTITIES[0]);
 
@@ -150,7 +242,7 @@ static size_t buildConfig(uint8_t i, char* topic, size_t topicLen, char* buf, si
   const char* id;
   char name[48] = "";
   char bid[24];
-  bool availability = true;             // TODO (Л4, завдання 2): використати нижче
+  bool availability = true;
   if (i < N_STATIC) {
     const Entity& e = ENTITIES[i];
     component = e.component;
@@ -182,18 +274,24 @@ static size_t buildConfig(uint8_t i, char* topic, size_t topicLen, char* buf, si
   char uid[48];
   snprintf(uid, sizeof(uid), "%s_%s", STUDENT_PREFIX, id);
   d["~"] = STUDENT_PREFIX;
-  d["name"] = name;
+  if (name[0]) d["name"] = name;           // для fsm і param назву вже поклала fill()
   d["unique_id"] = uid;                    // «паспорт» сутності: за ним HA впізнає її після перезапусків
   JsonObject dev = d["device"].to<JsonObject>();
   dev["identifiers"].to<JsonArray>().add(STUDENT_PREFIX);   // усі сутності — одного пристрою
-  // TODO (Л4, завдання 2): спільні поля (п. 4.1.5 методички):
-  //   * availability_topic "~/status", якщо availability (LWT "offline" робить сутності «недоступними»);
-  //   * default_entity_id — "<тип>.<префікс>_<id>", наприклад light.<префікс>_led (без нього HA складе
-  //     entity_id з назви пристрою і сутності — транслітом);
-  //   * у device — name "ПЛК <префікс>", manufacturer "ПТІР", model — BOARD_NAME " (" BUILD_TARGET ")",
-  //     sw_version "lab4";
-  //   * origin — {"name": "ptir", "sw_version": "lab4"}.
-  (void)availability;                      // приберіть, коли використаєте availability вище
+  // Спільні поля (п. 4.1.5, табл. 4.7)
+  if (availability) d["availability_topic"] = "~/status";   // LWT "offline" робить сутності «недоступними»
+  char eid[64];
+  snprintf(eid, sizeof(eid), "%s.%s_%s", component, STUDENT_PREFIX, id);
+  d["default_entity_id"] = eid;            // інакше HA складе entity_id з назв транслітом
+  char devName[40];
+  snprintf(devName, sizeof(devName), "ПЛК %s", STUDENT_PREFIX);
+  dev["name"] = devName;
+  dev["manufacturer"] = "ПТІР";
+  dev["model"] = BOARD_NAME " (" BUILD_TARGET ")";
+  dev["sw_version"] = "lab4";
+  JsonObject origin = d["origin"].to<JsonObject>();
+  origin["name"] = "ptir";
+  origin["sw_version"] = "lab4";
   size_t n = serializeJson(d, buf, bufLen);
   return n < bufLen - 1 ? n : 0;
 }
@@ -278,9 +376,10 @@ void haStatus(const char* payload) {
   if (!strcmp(payload, "online")) {
     stats.ha = HaLink::ONLINE;
     Serial.println("HA: ONLINE");
-    // TODO (Л4, завдання 5): після перезапуску HA сенсори з телеметрії показують «невідомо», доки
-    //   пристрій не надішле телеметрію знову (до TELEMETRY_S секунд). Повторіть Discovery і стан:
-    //   haAnnounce() з випадковою паузою 0,5…2,5 с (esp_random()) — щоб пристрої не відповідали разом.
+    // Після перезапуску HA сенсори з телеметрії показують «невідомо», доки пристрій не надішле телеметрію
+    // знову (до TELEMETRY_S секунд). Тому повторюємо Discovery і стан (haTakeSync() → syncAll()) з випадковою
+    // паузою 0,5…2,5 с, щоб пристрої не відповідали HA всі в ту саму мілісекунду.
+    haAnnounce(500 + esp_random() % 2001);
   } else if (!strcmp(payload, "offline")) {
     stats.ha = HaLink::OFFLINE;
     Serial.println("HA: OFFLINE");
