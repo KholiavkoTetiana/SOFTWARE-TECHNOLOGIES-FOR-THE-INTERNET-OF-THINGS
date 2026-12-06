@@ -45,3 +45,8 @@ void        netSetLink(bool on);               // false — «вимкнули �
 bool        netLinkEnabled();
 void        netSetApiPeriod(uint32_t s);       // період запиту до джерела даних (config api_s)
 uint32_t    netApiPeriod();
+
+// ----- Додано в роботі №5 -----
+void        netSetTimezone();                  // пояс Europe/Kyiv — на самому початку setup(): журнал подій
+                                               // пише місцевий час ще до Wi-Fi (після програмного перезапуску
+                                               // годинник RTC іде далі, і час уже відомий)

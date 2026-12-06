@@ -1,5 +1,6 @@
 #include "ha.h"
 #include "board.h"
+#include "net.h"
 #include "mqtt.h"
 #include "fsm.h"
 #include "screen.h"
@@ -205,6 +206,8 @@ static const Entity ENTITIES[] = {
   { "sensor",        "reset",   "Причина запуску",      resetReason,  true  },
   { "button",        "restart", "Перезапуск",           restartButton, true },
   { "text",          "name",    "Ім'я пристрою",        deviceName,   true  },   // EXTRA_PARAM 1
+  // TODO (Л5, завдання 2): bootCount — sensor «Кількість запусків» (id boots): поле boots з ~/info,
+  //   state_class total_increasing (лічильник, що лише зростає), діагностика, іконка mdi:counter.
 #if KIT_SCREEN
   { "switch",        "screen",  "Екран",                screenSwitch, true  },
 #endif
@@ -288,6 +291,8 @@ static size_t buildConfig(uint8_t i, char* topic, size_t topicLen, char* buf, si
   dev["name"] = devName;
   dev["manufacturer"] = "ПТІР";
   dev["model"] = BOARD_NAME " (" BUILD_TARGET ")";
+  // TODO (Л5, завдання 4): у device — ще й configuration_url = haWebUrl(): у HA на сторінці пристрою
+  //   з'явиться посилання на його веб-сторінку; sw_version пристрою і origin — "lab5".
   dev["sw_version"] = "lab4";
   JsonObject origin = d["origin"].to<JsonObject>();
   origin["name"] = "ptir";
@@ -417,3 +422,18 @@ const char* haDiscoveryPrefix() {
   snprintf(p, sizeof(p), "%s/%s", STUDENT_PREFIX, DISCOVERY);
   return p;
 }
+
+// ----- Робота №5 -----
+// У симуляторі сторінку відкривають через шлюз Wokwi (net.forward у wokwi.toml): http://localhost:8180/.
+// На реальній платі — за IP-адресою, яку пристрій отримав у мережі.
+const char* haWebUrl() {
+  if (!strcmp(BUILD_TARGET, "Wokwi")) return "http://localhost:8180/";
+  static char url[32];
+  snprintf(url, sizeof(url), "http://%s/", netIp());
+  return url;
+}
+
+const char* haSensorLabel() { return SENSOR.label; }
+const char* haSensorUnit()  { return SENSOR.unit; }
+const char* haApiLabel()    { return API.label; }
+const char* haApiUnit()     { return API.unit; }

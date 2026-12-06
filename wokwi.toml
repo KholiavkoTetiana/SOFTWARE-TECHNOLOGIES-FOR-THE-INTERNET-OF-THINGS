@@ -2,3 +2,9 @@
 version = 1
 firmware = 'build/wokwi/ptir.ino.merged.bin'
 elf = 'build/wokwi/ptir.ino.elf'
+
+# Робота №5: веб-сервер пристрою (порт 80) — у браузері на комп'ютері: http://localhost:8180
+# (шлюз Wokwi for VS Code пересилає з'єднання з порту 8180 комп'ютера на порт 80 симульованої плати).
+[[net.forward]]
+from = "localhost:8180"
+to = "target:80"

@@ -279,10 +279,12 @@ uint8_t mqttSubQos() { return SUB_QOS; }
 bool mqttCleanSession() { return CLEAN_SESSION; }
 
 void mqttSetBroker(const char* h, uint16_t p) {
-  xSemaphoreTake(lock, portMAX_DELAY);
+  // Робота №5: викликається й до mqttBegin() (брокер з NVS) — тоді м'ютекса ще немає, а задачі mqtt, від якої
+  // треба захищатися, теж. Без цієї перевірки xSemaphoreTake(NULL) — assert і перезапуск на кожному старті.
+  if (lock) xSemaphoreTake(lock, portMAX_DELAY);
   strlcpy(host, h, sizeof(host));
   port = p;
-  xSemaphoreGive(lock);
+  if (lock) xSemaphoreGive(lock);
   brokerChanged = true;
 }
 

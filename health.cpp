@@ -1,10 +1,14 @@
 #include "health.h"
 #include "variant.h"
+#include "evlog.h"
 #include <esp_task_wdt.h>   // знадобиться в завданні 7
 #include <esp_system.h>
 
-static const uint32_t HEAP_WARN_BYTES = 30000;   // нижче — попередження в журналі
-static const uint32_t HEAP_OK_BYTES   = 40000;   // вище — попередження знято (гістерезис)
+// Робота №5: пороги перераховано під новий бюджет пам'яті. На S2 без PSRAM (Wokwi) з веб-сервером вільно
+// ≈ 75 КБ, і кожен HTTPS-запит штатно опускає купу до ≈ 23 КБ (TLS — два буфери по 16 КБ). Попередження
+// має означати небезпеку, а не звичайну роботу: нижче 16 КБ рукостискання TLS уже може не вдатися.
+static const uint32_t HEAP_WARN_BYTES = 16000;   // нижче — попередження в журналі
+static const uint32_t HEAP_OK_BYTES   = 24000;   // вище — попередження знято (гістерезис)
 static bool heapLow = false;
 
 const char* healthResetReason() {
@@ -57,6 +61,7 @@ void healthCheckHeap() {
   if (!heapLow && f < HEAP_WARN_BYTES) {
     heapLow = true;
     Serial.printf("HEAP: LOW free=%lu min=%lu\r\n", (unsigned long)f, (unsigned long)ESP.getMinFreeHeap());
+    evlogAdd("SYS", "heap low free=%lu", (unsigned long)f);   // робота №5
   } else if (heapLow && f > HEAP_OK_BYTES) {
     heapLow = false;
     Serial.printf("HEAP: OK free=%lu\r\n", (unsigned long)f);

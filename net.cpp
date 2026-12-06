@@ -1,5 +1,6 @@
 #include "net.h"
 #include "variant.h"
+#include "evlog.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -46,6 +47,9 @@ static char ipText[16] = "0.0.0.0";
 
 static const uint32_t CONNECT_TIMEOUT_MS = 15000;  // скільки чекати на підключення
 static const uint32_t RETRY_WAIT_MS      = 5000;   // пауза перед наступною спробою
+static const uint32_t FIRST_FETCH_MS     = 5000;   // робота №5: перший запит — через 5 с після підключення
+static const uint32_t FETCH_MIN_HEAP     = 64000;  // робота №5: стільки вільної купи потрібно для TLS із запасом
+static const uint32_t FETCH_WAIT_MS      = 10000;  // скільки чекати, поки купа звільниться
 
 // ---------- Задача запитів ----------
 static TaskHandle_t fetchTask = nullptr;
@@ -76,6 +80,19 @@ static void doFetch() {
   r.error[0] = '\0';
 
   uint32_t t0 = millis();
+  // Робота №5: рукостискання TLS займає ≈ 50 КБ купи (буфери прийому й передачі — по 16 КБ).
+  // На S2 без PSRAM поруч із веб-сервером її може не вистачити, якщо саме завантажується сторінка:
+  // чекаємо до FETCH_WAIT_MS, поки звільниться, а ні — пропускаємо цей запит (наступний — за розкладом).
+  while (ESP.getFreeHeap() < FETCH_MIN_HEAP && millis() - t0 < FETCH_WAIT_MS) vTaskDelay(pdMS_TO_TICKS(200));
+  if (ESP.getFreeHeap() < FETCH_MIN_HEAP) {
+    snprintf(r.error, sizeof(r.error), "low heap %lu", (unsigned long)ESP.getFreeHeap());
+    r.httpCode = 0;
+    r.durationMs = millis() - t0;
+    r.failCount++;
+    storeResult(r);
+    return;
+  }
+  t0 = millis();
   WiFiClientSecure client;
   client.setInsecure();          // без перевірки сертифіката: лише для навчання, див. п. 2.1.3
   HTTPClient http;
@@ -138,6 +155,11 @@ static void fetchTaskBody(void*) {
   }
 }
 
+void netSetTimezone() {                        // робота №5
+  setenv("TZ", TZ_KYIV, 1);
+  tzset();
+}
+
 // ---------- Публічний інтерфейс ----------
 void netBegin() {
   apiMutex = xSemaphoreCreateMutex();
@@ -184,7 +206,11 @@ void netUpdate(uint32_t now) {
         ntpStarted = true;
         ntpStartedAt = now;
         timeOk = false;
-        lastFetchMs = now - apiPeriodMs;
+        evlogAdd("NET", "wifi ok ip=%s rssi=%d", ipText, (int)WiFi.RSSI());   // робота №5
+        // Робота №5: перший запит — не одразу, а через FIRST_FETCH_MS (рукостискання TLS не збігається з
+        // підключенням MQTT і Discovery). TODO (Л5, завдання 3): у своєму автоматі Wi-Fi — ще й події
+        // "wifi lost n=…" і "time synced" у журнал (evlogAdd("NET", …)) поруч із рядками WIFI: LOST і TIME:.
+        lastFetchMs = now - apiPeriodMs + FIRST_FETCH_MS;
       } else if (now - stateSince >= CONNECT_TIMEOUT_MS) {
         WiFi.disconnect();
         state = NetState::WAITING;

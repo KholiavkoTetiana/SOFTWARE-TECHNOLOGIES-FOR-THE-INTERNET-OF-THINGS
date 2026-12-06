@@ -38,3 +38,10 @@ void        haStats(HaStats& s);
 const char* haLinkName(HaLink l);
 void        haList();                           // команда Serial "ha list": усі сутності і розміри
 const char* haDiscoveryPrefix();                // "<префікс>/homeassistant"
+
+// ----- Додано в роботі №5 -----
+const char* haWebUrl();                         // адреса сторінки пристрою (device.configuration_url)
+const char* haSensorLabel();                    // назва й одиниця датчика та джерела даних — для сторінки
+const char* haSensorUnit();
+const char* haApiLabel();
+const char* haApiUnit();
