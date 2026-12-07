@@ -37,7 +37,7 @@ static void writeLevel(float percent) {
 
 void ledBegin() {
   if (!ledcAttach(LED_PIN, PWM_FREQ_HZ, PWM_RES_BITS)) {
-    Serial.println("ПОМИЛКА: ledcAttach — перевірте частоту і розрядність ШІМ");
+    Serial.println("[L1] ПОМИЛКА: ledcAttach — перевірте частоту і розрядність ШІМ");
   }
   writeLevel(0);
 }

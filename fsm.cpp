@@ -57,12 +57,12 @@ static void go(uint8_t to, const char* why) {
   cause = why;
   changed = ledPending = true;
   ledReq = SIGNALS[to];
-  Serial.printf("FSM: %s -> %s (%s)\r\n", NAMES[prev], NAMES[cur], why);
+  Serial.printf("[L3] FSM: %s -> %s (%s)\r\n", NAMES[prev], NAMES[cur], why);
 }
 
 static bool reject(const char* text) {
   strlcpy(lastError, text, sizeof(lastError));
-  Serial.printf("FSM: ERROR %s\r\n", lastError);
+  Serial.printf("[L3] FSM: ERROR %s\r\n", lastError);
   return false;
 }
 
@@ -107,7 +107,7 @@ void fsmBegin() {
   lastTick = millis();
   changed = ledPending = true;
   ledReq = SIGNALS[IDLE];
-  Serial.printf("FSM: scenario=%s state=%s policy=%d\r\n", SC_NAME, NAMES[cur], LINK_POLICY);
+  Serial.printf("[L3] FSM: scenario=%s state=%s policy=%d\r\n", SC_NAME, NAMES[cur], LINK_POLICY);
 }
 
 void fsmUpdate(uint32_t now) {
@@ -131,25 +131,25 @@ bool fsmCommand(const char* cmd, const char*) {
 //   2 — одразу applySafe(); назад — тільки командою оператора resume (fsmCommand це вже вміє);
 //   3 — graceArmed: applySafe(), якщо зв'язку немає GRACE_S (перевірка — у fsmUpdate());
 //       коли зв'язок повернувся — скасувати відлік і, якщо безпечний режим діє, applyResume();
-//   4 — frozen = true на час обриву (таймери і модель стоять), "POLICY: FREEZE" / "POLICY: RUN".
+//   4 — frozen = true на час обриву (таймери і модель стоять), "[L3] POLICY: FREEZE" / "[L3] POLICY: RUN".
 void fsmLink(bool up, uint32_t now) {
   if (up == linkUp) return;
   linkUp = up;
   if (up) {
     if (!everUp) { everUp = true; return; }
-    Serial.printf("LINK: UP after=%lus\r\n", (unsigned long)((now - downSince) / 1000));
+    Serial.printf("[L3] LINK: UP after=%lus\r\n", (unsigned long)((now - downSince) / 1000));
     if (frozen) {
       frozen = false;
       lastTick = now;
-      Serial.println("POLICY: RUN");
+      Serial.println("[L3] POLICY: RUN");
       changed = true;
     }
   } else if (everUp) {
     downSince = now;
-    Serial.printf("LINK: DOWN policy=%d\r\n", LINK_POLICY);
+    Serial.printf("[L3] LINK: DOWN policy=%d\r\n", LINK_POLICY);
     if (LINK_POLICY == 4) {
       frozen = true;
-      Serial.println("POLICY: FREEZE");
+      Serial.println("[L3] POLICY: FREEZE");
       changed = true;
     }
   }

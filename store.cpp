@@ -40,10 +40,21 @@ void storeBegin(bool crashed) {
   // TODO (Л5, завдання 8): лічильник аварій поспіль (ключ "crashes", uint8):
   //   crashed — +1 до збереженого, інакше 0; записати, лише якщо значення змінилось;
   //   safeMode = crashes >= SAFE_CRASHES, і тоді рядок "NVS: SAFE MODE after <n> crashes: settings are not restored".
-  (void)crashed;
+  uint8_t stored = prefs.getUChar("crashes", 0);
+  crashes = crashed ? (uint8_t)min(stored + 1, 255) : 0;
+  if (crashes != stored || !prefs.isKey("crashes")) {   // лише змінене (перший запуск — створити ключ)
+    prefs.putUChar("crashes", crashes);
+    st.writes++;
+  } else {
+    st.skipped++;
+  }
+  safeMode = crashes >= SAFE_CRASHES;
   // TODO (Л5, завдання 2): прочитати збережений стан світлодіода ("led_mode", "led_bright") у savedMode і
   //   savedBright, якщо ключі є (prefs.isKey()); інакше вони лишаються -1.
+  if (prefs.isKey("led_mode"))   savedMode = prefs.getUChar("led_mode", 0);
+  if (prefs.isKey("led_bright")) savedBright = prefs.getUChar("led_bright", 0);
   Serial.printf("NVS: BOOT n=%lu crashes=%u\n", (unsigned long)boots, crashes);
+  if (safeMode) Serial.printf("NVS: SAFE MODE after %u crashes: settings are not restored\n", crashes);
 }
 
 uint32_t storeBoots() { return boots; }
@@ -54,8 +65,11 @@ uint8_t storeCrashes() { return crashes; }
 bool storeLoadLed(uint8_t& mode, uint8_t& bright) {
   // TODO (Л5, завдання 2): false, якщо нічого не збережено або значення поза межами (режим 0..3, яскравість 0..100);
   //   інакше — повернути savedMode і savedBright.
-  (void)mode; (void)bright;
-  return false;
+  if (savedMode < 0 || savedBright < 0) return false;
+  if (savedMode > 3 || savedBright > 100) return false;   // перевіряємо, як команду: могло лишитися будь-що
+  mode = (uint8_t)savedMode;
+  bright = (uint8_t)savedBright;
+  return true;
 }
 
 // Кличуть setMode() і setBrightness() — на КОЖНУ зміну. Писати у флеш-пам'ять тут не можна: плавне
@@ -64,15 +78,26 @@ void storeSaveLed(uint8_t mode, uint8_t bright) {
   // TODO (Л5, завдання 2): відкладений запис (п. 5.1.2 методички):
   //   якщо mode і bright такі самі, як у NVS (savedMode, savedBright), — скасувати відкладений запис (ledDirty = false);
   //   інакше запам'ятати їх у ledMode, ledBright, поставити ledDirty і час зміни ledChangedAt = millis().
-  (void)mode; (void)bright;
+  if (mode == savedMode && bright == savedBright) {   // повернули як було — писати нічого
+    ledDirty = false;
+    return;
+  }
+  ledMode = mode;
+  ledBright = bright;
+  ledDirty = true;
+  ledChangedAt = millis();                            // кожна зміна відсуває запис ще на LED_SAVE_MS
 }
 
 static void writeLed() {
   if (!opened) return;
   // TODO (Л5, завдання 2): записати лише те з двох значень, що змінилось (putUChar), рахуючи st.writes;
   //   оновити savedMode і savedBright, зняти ledDirty; рядок "NVS: SAVED led=<РЕЖИМ>/<яскравість>".
+  if (ledMode != savedMode) { prefs.putUChar("led_mode", ledMode); st.writes++; } else st.skipped++;
+  if (ledBright != savedBright) { prefs.putUChar("led_bright", ledBright); st.writes++; } else st.skipped++;
+  savedMode = ledMode;
+  savedBright = ledBright;
   ledDirty = false;
-  (void)MODE_TEXT;
+  Serial.printf("NVS: SAVED led=%s/%u\n", MODE_TEXT[ledMode & 3], ledBright);
 }
 
 void storeUpdate(uint32_t now) {
@@ -80,7 +105,12 @@ void storeUpdate(uint32_t now) {
   if (ledDirty && now - ledChangedAt >= LED_SAVE_MS) writeLed();
   // TODO (Л5, завдання 8): якщо crashes > 0 і від старту (bootAt) минуло STABLE_MS — записати "crashes" = 0
   //   один раз і надрукувати "NVS: STABLE crashes=0".
-  (void)STABLE_MS; (void)bootAt;
+  if (crashes > 0 && opened && now - bootAt >= STABLE_MS) {
+    crashes = 0;                             // safeMode лишається до перезапуску: налаштування вже не відновлені
+    prefs.putUChar("crashes", 0);
+    st.writes++;
+    Serial.println("NVS: STABLE crashes=0");
+  }
 }
 
 void storeFlush() {
@@ -91,30 +121,61 @@ void storeFlush() {
 bool storeLoadBroker(char* host, size_t len, uint16_t& port) {
   // TODO (Л5, завдання 2): ключі "mqtt_host" (рядок) і "mqtt_port" (uint16). false — якщо ключа немає,
   //   рядок порожній чи не вміщується в len, або порт 0.
-  (void)host; (void)len; (void)port;
-  return false;
+  if (!opened || !prefs.isKey("mqtt_host") || !prefs.isKey("mqtt_port")) return false;
+  char buf[64];
+  size_t n = prefs.getString("mqtt_host", buf, sizeof(buf));
+  if (n == 0 || !buf[0] || strlen(buf) >= len) return false;
+  uint16_t p = prefs.getUShort("mqtt_port", 0);
+  if (p == 0) return false;
+  strlcpy(host, buf, len);
+  port = p;
+  return true;
 }
 
 void storeSaveBroker(const char* host, uint16_t port) {
   // TODO (Л5, завдання 2): записати host і port — кожне, лише якщо значення відрізняється від збереженого
   //   (st.writes або st.skipped); рядок "NVS: SAVED broker=<host>:<port>".
-  (void)host; (void)port;
+  if (!opened) return;
+  char old[64] = "";
+  if (prefs.isKey("mqtt_host")) prefs.getString("mqtt_host", old, sizeof(old));
+  if (strcmp(old, host)) { prefs.putString("mqtt_host", host); st.writes++; } else st.skipped++;
+  if (!prefs.isKey("mqtt_port") || prefs.getUShort("mqtt_port", 0) != port) {
+    prefs.putUShort("mqtt_port", port);
+    st.writes++;
+  } else {
+    st.skipped++;
+  }
+  Serial.printf("NVS: SAVED broker=%s:%u\n", host, port);
 }
 
 void storeClearBroker() {
   // TODO (Л5, завдання 2): видалити обидва ключі (prefs.remove()); рядок "NVS: SAVED broker=default".
+  if (!opened) return;
+  if (prefs.isKey("mqtt_host")) { prefs.remove("mqtt_host"); st.writes++; }
+  if (prefs.isKey("mqtt_port")) { prefs.remove("mqtt_port"); st.writes++; }
+  Serial.println("NVS: SAVED broker=default");
 }
 
 // ---------- Конфігурація (завдання 2) ----------
 bool storeLoadConfig(char* json, size_t len) {
   // TODO (Л5, завдання 2): рядок "config" (prefs.getString(key, buf, len)); true — якщо прочитано і це об'єкт JSON.
-  (void)json; (void)len;
-  return false;
+  // Тут — лише «чи схоже на об'єкт»; ключі й значення перевіряє configApply() тим самим кодом, що й команду.
+  if (!opened || !prefs.isKey("config")) return false;
+  size_t n = prefs.getString("config", json, len);
+  if (n == 0 || !json[0]) return false;
+  size_t l = strlen(json);
+  return json[0] == '{' && json[l - 1] == '}';
 }
 
 void storeSaveConfig(const char* json) {
   // TODO (Л5, завдання 2): записати json у "config", якщо він відрізняється від збереженого; рядок "NVS: SAVED config".
-  (void)json;
+  if (!opened) return;
+  char old[256] = "";
+  if (prefs.isKey("config")) prefs.getString("config", old, sizeof(old));
+  if (!strcmp(old, json)) { st.skipped++; return; }
+  prefs.putString("config", json);
+  st.writes++;
+  Serial.println("NVS: SAVED config");
 }
 
 // ---------- Службове ----------

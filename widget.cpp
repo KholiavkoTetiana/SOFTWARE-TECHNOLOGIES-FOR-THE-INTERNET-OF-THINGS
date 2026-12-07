@@ -66,13 +66,82 @@ const char* widgetName() { return "counters"; }
 // widgetUpdate(): коли вперше in.timeOk — час запуску = time(nullptr) − in.upS, записати ще раз
 // ("NVS: SAVED boot_log time").
 // GET /api/boots → [{"boot":5,"time":"2026-09-22 10:00:00","reason":"SW"}, …] — місцевий час або "".
-void widgetBegin() {}
-void widgetUpdate(uint32_t, const WidgetIn&) {}
+struct BootRec {
+  uint32_t boot;         // номер запуску (0 — порожній запис)
+  uint32_t t;            // час запуску, с від 1970 (UTC); 0 — ще невідомий (годинник не синхронізовано)
+  char     reason[12];   // причина скидання: POWERON, SW, PANIC, TASK_WDT, …
+};
+static_assert(sizeof(BootRec) == 20, "запис історії запусків — 20 байтів");
+static const uint8_t BOOT_LOG_N = 10;
+static BootRec bootLog[BOOT_LOG_N];          // [0] — поточний запуск; під м'ютексом mtx
+static bool timeSaved = false;               // час поточного запуску вже дописано
+
+static uint8_t bootLogCount() {
+  uint8_t n = 0;
+  while (n < BOOT_LOG_N && bootLog[n].boot) n++;
+  return n;
+}
+
+void widgetBegin() {
+  memset(bootLog, 0, sizeof(bootLog));
+  // Блоб іншого розміру (стара прошивка) storeGetBlob() не читає — історія почнеться заново.
+  if (!storeGetBlob("boot_log", bootLog, sizeof(bootLog))) memset(bootLog, 0, sizeof(bootLog));
+  for (uint8_t i = 0; i < BOOT_LOG_N; i++) {          // перевіряємо прочитане, як і будь-які дані з флеш-пам'яті
+    bootLog[i].reason[sizeof(bootLog[i].reason) - 1] = '\0';
+    if (!bootLog[i].boot) { memset(&bootLog[i], 0, (BOOT_LOG_N - i) * sizeof(BootRec)); break; }
+  }
+  memmove(&bootLog[1], &bootLog[0], (BOOT_LOG_N - 1) * sizeof(BootRec));   // найстаріший випадає
+  bootLog[0].boot = storeBoots();
+  bootLog[0].t = 0;                                    // годинник ще не йде: час допишемо пізніше
+  strlcpy(bootLog[0].reason, healthResetReason(), sizeof(bootLog[0].reason));
+  timeSaved = false;
+  storePutBlob("boot_log", bootLog, sizeof(bootLog));
+  Serial.printf("NVS: SAVED boot_log n=%u\n", bootLogCount());
+}
+
+void widgetUpdate(uint32_t, const WidgetIn& in) {
+  if (timeSaved || !in.timeOk) return;
+  // Час запуску = час NTP − час роботи: запуск був in.upS секунд тому.
+  uint32_t t = (uint32_t)time(nullptr) - in.upS;
+  {
+    std::lock_guard<std::mutex> g(mtx);
+    bootLog[0].t = t;
+  }
+  timeSaved = true;
+  storePutBlob("boot_log", bootLog, sizeof(bootLog));  // пише лише loop(), тож читати без м'ютексу тут можна
+  Serial.println("NVS: SAVED boot_log time");
+}
+
 void widgetRoutes(AsyncWebServer& server) {
-  server.on("/api/boots", HTTP_GET, [](AsyncWebServerRequest* r) { sendJson(r, "[]"); });
+  server.on("/api/boots", HTTP_GET, [](AsyncWebServerRequest* r) {
+    BootRec copy[BOOT_LOG_N];
+    {
+      std::lock_guard<std::mutex> g(mtx);   // обробник — у задачі async_tcp: копія під м'ютексом
+      memcpy(copy, bootLog, sizeof(copy));
+    }
+    JsonDocument d;
+    JsonArray a = d.to<JsonArray>();
+    for (uint8_t i = 0; i < BOOT_LOG_N && copy[i].boot; i++) {
+      JsonObject o = a.add<JsonObject>();
+      o["boot"] = copy[i].boot;
+      char ts[20] = "";
+      if (copy[i].t) {
+        time_t t = copy[i].t;
+        struct tm lt;
+        localtime_r(&t, &lt);                  // місцевий час (пояс Europe/Kyiv задано на старті)
+        strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &lt);
+      }
+      o["time"] = ts;
+      o["reason"] = copy[i].reason;
+    }
+    char buf[900];                             // 10 × ≈ 60 байтів
+    serializeJson(d, buf, sizeof(buf));
+    sendJson(r, buf);
+  });
 }
 bool widgetCommand(const char*, const char*, char*, size_t, bool& handled) { handled = false; return false; }
-void widgetState(JsonObject) {}
+// ver змінюється, коли змінилась історія (новий запуск або дописаний час): сторінка тоді перечитає /api/boots.
+void widgetState(JsonObject o) { o["ver"] = storeBoots() * 2 + (timeSaved ? 1 : 0); }
 void widgetFlush() {}
 const char* widgetName() { return "boots"; }
 

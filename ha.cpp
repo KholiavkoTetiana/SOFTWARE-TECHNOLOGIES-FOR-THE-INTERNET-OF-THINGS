@@ -131,6 +131,15 @@ static void resetReason(JsonDocument& d) {
   d["entity_category"] = "diagnostic";
 }
 
+// Робота №5: номер запуску з NVS — лічильник, що лише зростає (total_increasing); з retained info.
+static void bootCount(JsonDocument& d) {
+  d["state_topic"] = "~/info";
+  d["value_template"] = "{{ value_json.boots }}";
+  d["state_class"] = "total_increasing";
+  d["entity_category"] = "diagnostic";
+  d["icon"] = "mdi:counter";
+}
+
 static void restartButton(JsonDocument& d) {
   d["command_topic"] = "~/cmd";
   d["payload_press"] = "restart";
@@ -208,6 +217,7 @@ static const Entity ENTITIES[] = {
   { "text",          "name",    "Ім'я пристрою",        deviceName,   true  },   // EXTRA_PARAM 1
   // TODO (Л5, завдання 2): bootCount — sensor «Кількість запусків» (id boots): поле boots з ~/info,
   //   state_class total_increasing (лічильник, що лише зростає), діагностика, іконка mdi:counter.
+  { "sensor",        "boots",   "Кількість запусків",   bootCount,    true  },   // робота №5
 #if KIT_SCREEN
   { "switch",        "screen",  "Екран",                screenSwitch, true  },
 #endif
@@ -293,10 +303,11 @@ static size_t buildConfig(uint8_t i, char* topic, size_t topicLen, char* buf, si
   dev["model"] = BOARD_NAME " (" BUILD_TARGET ")";
   // TODO (Л5, завдання 4): у device — ще й configuration_url = haWebUrl(): у HA на сторінці пристрою
   //   з'явиться посилання на його веб-сторінку; sw_version пристрою і origin — "lab5".
-  dev["sw_version"] = "lab4";
+  dev["configuration_url"] = haWebUrl();   // у HA на сторінці пристрою — посилання «Відвідати»
+  dev["sw_version"] = "lab5";
   JsonObject origin = d["origin"].to<JsonObject>();
   origin["name"] = "ptir";
-  origin["sw_version"] = "lab4";
+  origin["sw_version"] = "lab5";
   size_t n = serializeJson(d, buf, bufLen);
   return n < bufLen - 1 ? n : 0;
 }
@@ -344,7 +355,7 @@ void haUpdate(uint32_t now) {
     while (next < n && mqttQueueSpace() > QUEUE_RESERVE) {
       size_t len = buildConfig(next, topic, sizeof(topic), buf, sizeof(buf), clearing);
       if (!clearing && len == 0) {
-        Serial.printf("HA: ERROR %s too big\n", topic);
+        Serial.printf("[L4] HA: ERROR %s too big\n", topic);
       } else if (mqttPublish(topic, buf, true)) {
         stats.bytes += len;
         if (len > stats.maxBytes) stats.maxBytes = len;
@@ -354,12 +365,12 @@ void haUpdate(uint32_t now) {
     if (next < n) return;                // чекаємо, поки задача mqtt звільнить чергу
     stats.tookMs = millis() - startedAt;
     if (clearing) {
-      Serial.printf("HA: CLEAR n=%u\n", n);
+      Serial.printf("[L4] HA: CLEAR n=%u\n", n);
       phase = Phase::IDLE;
       return;
     }
     stats.announces++;
-    Serial.printf("HA: DISCOVERY n=%u bytes=%lu max=%u t=%lums\n", n, (unsigned long)stats.bytes,
+    Serial.printf("[L4] HA: DISCOVERY n=%u bytes=%lu max=%u t=%lums\n", n, (unsigned long)stats.bytes,
                   stats.maxBytes, (unsigned long)stats.tookMs);
     phase = Phase::SETTLE;
     at = now + SYNC_DELAY_MS;
@@ -380,14 +391,14 @@ bool haTakeSync() {
 void haStatus(const char* payload) {
   if (!strcmp(payload, "online")) {
     stats.ha = HaLink::ONLINE;
-    Serial.println("HA: ONLINE");
+    Serial.println("[L4] HA: ONLINE");
     // Після перезапуску HA сенсори з телеметрії показують «невідомо», доки пристрій не надішле телеметрію
     // знову (до TELEMETRY_S секунд). Тому повторюємо Discovery і стан (haTakeSync() → syncAll()) з випадковою
     // паузою 0,5…2,5 с, щоб пристрої не відповідали HA всі в ту саму мілісекунду.
     haAnnounce(500 + esp_random() % 2001);
   } else if (!strcmp(payload, "offline")) {
     stats.ha = HaLink::OFFLINE;
-    Serial.println("HA: OFFLINE");
+    Serial.println("[L4] HA: OFFLINE");
   }
 }
 
@@ -412,7 +423,7 @@ void haList() {
     size_t len = buildConfig(i, topic, sizeof(topic), buf, sizeof(buf), false);
     JsonDocument d;
     deserializeJson(d, buf);
-    Serial.printf("HA %s %u %s \"%s\"\n", d["default_entity_id"] | "-", (unsigned)len, topic,
+    Serial.printf("[L4] HA %s %u %s \"%s\"\n", d["default_entity_id"] | "-", (unsigned)len, topic,
                   d["name"] | "");
   }
 }

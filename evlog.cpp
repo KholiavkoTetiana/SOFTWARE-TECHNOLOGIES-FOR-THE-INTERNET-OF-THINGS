@@ -199,11 +199,114 @@ static uint16_t segCount[SEGMENTS];          // скільки записів у
 //   tail()         — від найстарішого сегмента ((segCur + 1) по колу) до поточного, пропустивши перші
 //                    st.records − max записів: f.seek(номер × 64), далі послідовно; лише записи з n > afterN;
 //   clearStorage() — видалити всі сегменти; storageBytes() — st.records × 64.
-static void openStorage() { (void)segCount; }
-static void storeBatch(const LogRec*, uint8_t) {}
-static uint16_t tail(uint16_t, uint32_t, void (*)(const LogRec&, void*), void*) { return 0; }
-static void clearStorage() { (void)segCur; }
-static uint32_t storageBytes() { return 0; }
+static const size_t REC = sizeof(LogRec);    // 64 байти
+
+// Пройти всі сегменти: скільки в кожному записів, де останній (найбільший n) — туди й дописуємо далі.
+static void openStorage() {
+  char path[16];
+  uint32_t best = 0;
+  segCur = 0;
+  st.records = 0;
+  for (uint8_t i = 0; i < SEGMENTS; i++) {
+    segCount[i] = 0;
+    segPath(i, path, sizeof(path));
+    if (!LittleFS.exists(path)) continue;    // ще не створений (перший запуск, після log clear)
+    File f = LittleFS.open(path, "r");
+    if (!f) continue;
+    size_t size = f.size();
+    uint16_t cnt = (uint16_t)min<size_t>(size / REC, SEG_RECS);
+    LogRec last;
+    bool lastOk = cnt && f.seek((cnt - 1) * REC) && f.read((uint8_t*)&last, REC) == REC;
+    f.close();
+    if (size % REC) {                        // недописаний хвіст (живлення зникло посеред запису) — відрізати,
+      LogRec* keep = (LogRec*)malloc(cnt * REC + 1);   // інакше наступні записи лягли б не на межу 64 байтів
+      File r = LittleFS.open(path, "r");
+      size_t got = keep && r ? r.read((uint8_t*)keep, cnt * REC) : 0;
+      if (r) r.close();
+      File w = LittleFS.open(path, "w");
+      if (w) { if (got) w.write((const uint8_t*)keep, got); w.close(); }
+      free(keep);
+      cnt = got / REC;
+    }
+    segCount[i] = cnt;
+    st.records += cnt;
+    if (lastOk && last.n >= best) {
+      best = last.n;
+      segCur = i;
+    }
+  }
+  if (best > st.lastN) st.lastN = best;      // нумерація продовжується з останнього в журналі
+}
+
+// Дописати пакет у поточний сегмент; заповнений сегмент — перейти до наступного по колу (найстаріший
+// стирається разом із файлом: відкриття з "w" обрізає його до нуля, без переписування середини).
+static void storeBatch(const LogRec* r, uint8_t n) {
+  char path[16];
+  uint8_t done = 0;
+  while (done < n) {
+    if (segCount[segCur] >= SEG_RECS) {
+      char from[16];
+      segPath(segCur, from, sizeof(from));
+      segCur = (segCur + 1) % SEGMENTS;
+      uint16_t old = segCount[segCur];
+      st.rotations += old;                   // стільки найстаріших подій перезаписано
+      st.records -= old;
+      segCount[segCur] = 0;
+      segPath(segCur, path, sizeof(path));
+      Serial.printf("LOG: ROTATED %s -> %s\n", from, path);
+    }
+    segPath(segCur, path, sizeof(path));
+    File f = LittleFS.open(path, segCount[segCur] ? "a" : "w");
+    if (!f) return;
+    uint16_t room = SEG_RECS - segCount[segCur];
+    uint8_t k = (uint8_t)min<uint16_t>(room, n - done);
+    size_t w = f.write((const uint8_t*)(r + done), k * REC);
+    f.close();
+    uint16_t written = w / REC;
+    segCount[segCur] += written;
+    st.records += written;
+    done += k;
+    if (written < k) return;                 // флеш-пам'ять заповнена — решту пакета втрачено
+  }
+}
+
+// Від найстарішого сегмента до поточного; перші st.records − max записів пропускаємо без читання —
+// прямий доступ: f.seek(номер × 64).
+static uint16_t tail(uint16_t max, uint32_t afterN, void (*cb)(const LogRec&, void*), void* ctx) {
+  uint32_t skip = st.records > max ? st.records - max : 0;
+  uint16_t out = 0;
+  char path[16];
+  for (uint8_t k = 1; k <= SEGMENTS; k++) {
+    uint8_t i = (segCur + k) % SEGMENTS;     // k = SEGMENTS — сам поточний, він останній
+    uint16_t cnt = segCount[i];
+    if (!cnt) continue;
+    if (skip >= cnt) { skip -= cnt; continue; }
+    segPath(i, path, sizeof(path));
+    File f = LittleFS.open(path, "r");
+    if (!f) continue;
+    f.seek(skip * REC);
+    LogRec r;
+    for (uint16_t j = skip; j < cnt && f.read((uint8_t*)&r, REC) == REC; j++) {
+      if (r.n > afterN) { cb(r, ctx); out++; }
+    }
+    f.close();
+    skip = 0;
+  }
+  return out;
+}
+
+static void clearStorage() {
+  char path[16];
+  for (uint8_t i = 0; i < SEGMENTS; i++) {
+    segPath(i, path, sizeof(path));
+    if (LittleFS.exists(path)) LittleFS.remove(path);
+    segCount[i] = 0;
+  }
+  segCur = 0;
+  st.records = 0;
+}
+
+static uint32_t storageBytes() { return (uint32_t)st.records * REC; }
 #else
   #error "EVLOG_FORMAT має бути 1..3"
 #endif

@@ -235,8 +235,22 @@ static void onSocket(AsyncWebSocket*, AsyncWebSocketClient* c, AwsEventType type
 //   1) подія "hello" з полем retry 3000 — через скільки мс браузер сам перепідключиться: c->send("{}", "hello", 0, 3000);
 //   2) якщо c->lastId() > 0 — браузер перепідключився і повідомив номер останньої отриманої події журналу:
 //      дошліть пропущені (не більше 20) — evlogTail(20, c->lastId(), …) і c->send(json, "log", r.n).
+static const uint16_t SSE_RESEND_MAX = 20;   // стільки пропущених подій журналу досилаємо після обриву
+
 static void onEventsConnect(AsyncEventSourceClient* c) {
-  (void)c;
+  // retry: 3000 — браузер сам перепідключиться через 3 с після обриву (зробить новий GET /events)
+  c->send("{}", "hello", 0, 3000);
+  uint32_t last = c->lastId();               // заголовок Last-Event-ID: номер останньої отриманої події журналу
+  if (last > 0) {
+    // Виконується в задачі async_tcp; evlogTail() потокобезпечний (файли журналу — під м'ютексом evlog).
+    evlogTail(SSE_RESEND_MAX, last, [](const LogRec& rec, void* p) {
+      JsonDocument d;
+      recToJson(rec, d);
+      char b[220];
+      serializeJson(d, b, sizeof(b));
+      ((AsyncEventSourceClient*)p)->send(b, "log", rec.n);
+    }, c);
+  }
 }
 #endif
 
@@ -245,7 +259,19 @@ void webPush(const char* type, const char* json, uint32_t id) {
   // TODO (Л5, завдання 5): живе оновлення всім клієнтам (п. 5.1.7 методички):
   //   WebSocket — одне текстове повідомлення {"type":"<type>","data":<json>}: live.textAll(…);
   //   SSE — подія type з даними json і номером id (0 — без номера): live.send(json, type, id).
-  (void)type; (void)json; (void)id;
+#if LIVE_MODE == 1
+  (void)id;
+  String msg;
+  msg.reserve(strlen(json) + strlen(type) + 20);
+  msg += "{\"type\":\"";
+  msg += type;
+  msg += "\",\"data\":";
+  msg += json;
+  msg += '}';
+  live.textAll(msg);
+#else
+  live.send(json, type, id);                 // id ≠ 0 лише для подій журналу: його браузер поверне в Last-Event-ID
+#endif
   std::lock_guard<std::mutex> g(mtx);
   st.pushes++;
 }
@@ -269,8 +295,14 @@ static AsyncMiddlewareFunction auth([](AsyncWebServerRequest* r, ArMiddlewareNex
   //   return r->requestAuthentication(AsyncAuthType::AUTH_BASIC, REALM);
   //   а якщо заголовок Authorization у запиті БУВ (r->hasHeader("Authorization")), це невдала спроба входу:
   //   під м'ютексом st.authFails++ і st.lastFailIp = r->client()->remoteIP().toString().
-  //   Заглушка: пускаємо всіх.
-  (void)REALM;
+  if (!r->authenticate(WEB_USER, WEB_PASS)) {
+    if (r->hasHeader("Authorization")) {     // пароль надіслали, але не той — це спроба входу, а не перший запит
+      std::lock_guard<std::mutex> g(mtx);
+      st.authFails++;
+      strlcpy(st.lastFailIp, r->client()->remoteIP().toString().c_str(), sizeof(st.lastFailIp));
+    }
+    return r->requestAuthentication(AsyncAuthType::AUTH_BASIC, REALM);   // 401 + WWW-Authenticate
+  }
   next();
 });
 
@@ -297,6 +329,19 @@ void webBegin() {
   //   /api/broker → broker/set, тіло як є;                 /api/cmd → cmd, поле cmd ({"cmd":"restart"});
   //   для свого набору роботи №4: /api/screen → screen/set, поле state; /api/page → page/set, поле page;
   //   /api/lock → lock/set, поле state.
+  webCommandRoute("/api/fsm", "fsm/set", "cmd");          // {"cmd":"start"}
+  webCommandRoute("/api/config", "config/set", nullptr);  // {"wash_s":30}
+  webCommandRoute("/api/broker", "broker/set", nullptr);  // {"host":"broker.emqx.io","port":1883}
+  webCommandRoute("/api/cmd", "cmd", "cmd");              // {"cmd":"restart"}
+#if KIT_SCREEN
+  webCommandRoute("/api/screen", "screen/set", "state");  // {"state":"OFF"}
+#endif
+#if KIT_PAGE
+  webCommandRoute("/api/page", "page/set", "page");       // {"page":"auto"}
+#endif
+#if KIT_LOCK
+  webCommandRoute("/api/lock", "lock/set", "state");
+#endif
   widgetRoutes(server);                                   // ендпоїнти віджета варіанта (табл. 5.19)
 
 #if LIVE_MODE == 1

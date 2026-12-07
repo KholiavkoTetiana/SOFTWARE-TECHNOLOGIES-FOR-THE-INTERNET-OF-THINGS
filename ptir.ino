@@ -62,14 +62,14 @@ static void refreshLed() {
 static void setMode(Mode m) {
   mode = m;
   refreshLed();
-  Serial.printf("MODE: %s\r\n", MODE_NAMES[(int)mode]);
+  Serial.printf("[L1] MODE: %s\r\n", MODE_NAMES[(int)mode]);
   storeSaveLed((uint8_t)mode, (uint8_t)lroundf(brightness));   // робота №5: у NVS — із затримкою (store.cpp)
 }
 
 static void setBrightness(float b, bool report = true) {
   brightness = constrain(b, 0.0f, 100.0f);
   refreshLed();
-  if (report) Serial.printf("BRIGHT: %.0f\r\n", brightness);
+  if (report) Serial.printf("[L1] BRIGHT: %.0f\r\n", brightness);
   storeSaveLed((uint8_t)mode, (uint8_t)lroundf(brightness));
 }
 
@@ -78,7 +78,7 @@ static void publishGesture(Gesture g);   // робота №4, нижче
 
 static void onGesture(Gesture g) {
   if (g != Gesture::HOLD && g != Gesture::LONG_END) {
-    Serial.printf("GESTURE: %s\r\n", gestureName(g));
+    Serial.printf("[L1] GESTURE: %s\r\n", gestureName(g));
     publishGesture(g);                     // робота №4: жест — подія для HA
   }
 
@@ -224,7 +224,7 @@ static bool fsmText(const char* text, char* err, size_t errLen) {
   char* arg = strtok(nullptr, " ");
   if (fsmCommand(cmd, arg)) return true;
   snprintf(err, errLen, "%s", fsmLastError());
-  Serial.printf("FSM: ERROR %s\r\n", fsmLastError());
+  Serial.printf("[L3] FSM: ERROR %s\r\n", fsmLastError());
   return false;
 }
 
@@ -311,7 +311,7 @@ static bool configApply(const char* json, char* err, size_t errLen, bool restori
         Serial.printf("NVS: RESTORE config %s\r\n", buf);
         return true;
       }
-      Serial.printf("CONFIG: OK %s\r\n", buf);
+      Serial.printf("[L3] CONFIG: OK %s\r\n", buf);
       publishConfig();
       storeSaveConfig(buf);                // робота №5: конфігурація переживає перезапуск
       evlogAdd("CFG", "%s", json);
@@ -319,7 +319,7 @@ static bool configApply(const char* json, char* err, size_t errLen, bool restori
       return true;
     }
   }
-  Serial.printf(restoring ? "NVS: RESTORE config REJECTED %s\r\n" : "CONFIG: ERROR %s\r\n", err);
+  Serial.printf(restoring ? "NVS: RESTORE config REJECTED %s\r\n" : "[L3] CONFIG: ERROR %s\r\n", err);
   return false;
 }
 
@@ -370,7 +370,7 @@ static void publishTelemetry() {
   size_t n = serializeJson(d, buf, sizeof(buf));
   bool ok = n < sizeof(buf) - 1 && mqttPublish("telemetry", buf, false);
   if (ok) {
-    Serial.printf("TELEMETRY: seq=%lu bytes=%u OK\r\n", (unsigned long)telemetrySeq, (unsigned)n);
+    Serial.printf("[L3] TELEMETRY: seq=%lu bytes=%u OK\r\n", (unsigned long)telemetrySeq, (unsigned)n);
   } else {
     // Робота №5: зв'язку немає (або черга повна) — запис не губиться, а йде в офлайн-буфер
     BacklogRec r = {};
@@ -385,7 +385,7 @@ static void publishTelemetry() {
     r.sensor = sensorValue();
     r.api = a.value;
     bool kept = backlogPush(r);
-    Serial.printf("TELEMETRY: seq=%lu bytes=%u %s n=%u\r\n", (unsigned long)telemetrySeq, (unsigned)n,
+    Serial.printf("[L3] TELEMETRY: seq=%lu bytes=%u %s n=%u\r\n", (unsigned long)telemetrySeq, (unsigned)n,
                   kept ? "BUFFERED" : "DROPPED", backlogCount());
     if (!bufferFullReported && (backlogCount() == BACKLOG_SIZE || !kept)) {   // один раз за обрив
       bufferFullReported = true;
@@ -491,12 +491,12 @@ static void syncAll(uint32_t now) {
   publishConfig();
   publishKit(true);
   publishTelemetry();
-  Serial.println("HA: SYNC");
+  Serial.println("[L4] HA: SYNC");
 }
 
 static void printPage() {
-  if (screenPageSetting() > 0) Serial.printf("PAGE: %d\r\n", screenPageSetting());
-  else                         Serial.println("PAGE: AUTO");
+  if (screenPageSetting() > 0) Serial.printf("[L2] PAGE: %d\r\n", screenPageSetting());
+  else                         Serial.println("[L2] PAGE: AUTO");
 }
 
 // Чи це топік команди сутності набору (screen/set, page/set, lock/set)?
@@ -512,7 +512,7 @@ static bool kitCommand(const char* topic, const char* p, char* err, size_t errLe
   if (!strcmp(topic, "screen/set")) {
     if (!strcasecmp(p, "ON") || !strcasecmp(p, "OFF")) {
       screenSetEnabled(!strcasecmp(p, "ON"));
-      Serial.printf("SCREEN: %s\r\n", screenEnabled() ? "ON" : "OFF");
+      Serial.printf("[L2] SCREEN: %s\r\n", screenEnabled() ? "ON" : "OFF");
       return true;
     }
     snprintf(err, errLen, "expected ON or OFF");
@@ -578,7 +578,7 @@ static bool dispatch(const char* topic, const char* payload, char* err, size_t e
   if (kitTopic(topic)) return kitCommand(topic, payload, err, errLen);
   if (!strcmp(topic, "led/set")) {
     bool ok = ledCommand(payload, err, errLen);
-    if (!ok) Serial.printf("LED: ERROR %s\r\n", err);
+    if (!ok) Serial.printf("[L1] LED: ERROR %s\r\n", err);
     return ok;
   }
   if (!strcmp(topic, "fsm/set")) return fsmText(payload, err, errLen);
@@ -594,7 +594,7 @@ static bool dispatch(const char* topic, const char* payload, char* err, size_t e
 static void handleMqtt() {
   MqttMsg m;
   while (mqttNextMessage(m)) {
-    Serial.printf("MQTT: RX %s %s\r\n", m.topic, m.payload);
+    Serial.printf("[L3] MQTT: RX %s %s\r\n", m.topic, m.payload);
     if (!strcmp(m.topic, "homeassistant/status")) {   // birth / will самого HA — не команда, без reply
       haStatus(m.payload);
       continue;
@@ -617,23 +617,29 @@ static void reportMqtt(uint32_t now) {
   while (mqttNextEvent(e)) {
     switch (e.type) {
       case MqttEventType::CONNECTING:
-        Serial.printf("MQTT: CONNECTING %s:%u id=%s\r\n", mqttHost(), mqttPort(), mqttClientId());
+        Serial.printf("[L3] MQTT: CONNECTING %s:%u id=%s\r\n", mqttHost(), mqttPort(), mqttClientId());
         break;
       case MqttEventType::CONNECTED:
-        Serial.printf("MQTT: OK t=%dms qos=%u session=%s\r\n", e.code, mqttSubQos(),
+        Serial.printf("[L3] MQTT: OK t=%dms qos=%u session=%s\r\n", e.code, mqttSubQos(),
                       mqttCleanSession() ? "clean" : "persistent");
         evlogAdd("MQTT", "connected %s:%u", mqttHost(), mqttPort());   // робота №5: подія в журнал (LittleFS)
+        failLogged = false;                // наступна серія невдач — знову з першої події в журналі
         haAnnounce();                      // робота №4: спершу Discovery, стан — після нього (haTakeSync)
         break;
       case MqttEventType::FAILED:
-        Serial.printf("MQTT: FAIL rc=%d retry=%lums\r\n", e.code, (unsigned long)e.retryMs);
+        Serial.printf("[L3] MQTT: FAIL rc=%d retry=%lums\r\n", e.code, (unsigned long)e.retryMs);
         // TODO (Л5, завдання 3): подія "fail rc=<код> <брокер>" у журнал — лише першу в серії спроб
         //   (failLogged; скидається після підключення), інакше при недоступному брокері журнал заповниться.
+        if (!failLogged) {
+          failLogged = true;
+          evlogAdd("MQTT", "fail rc=%d %s:%u", e.code, mqttHost(), mqttPort());
+        }
         break;
       case MqttEventType::LOST:
         mqttStats(s);
-        Serial.printf("MQTT: LOST rc=%d n=%lu\r\n", e.code, (unsigned long)s.losses);
+        Serial.printf("[L3] MQTT: LOST rc=%d n=%lu\r\n", e.code, (unsigned long)s.losses);
         // TODO (Л5, завдання 3): подія "lost rc=<код> n=<обривів>" у журнал.
+        evlogAdd("MQTT", "lost rc=%d n=%lu", e.code, (unsigned long)s.losses);
         synced = false;                    // робота №5: буфер пересилаємо лише після нового HA: SYNC
         break;
     }
@@ -693,7 +699,7 @@ static bool brokerApply(const char* payload, char* err, size_t errLen) {
   brokerPort = def ? MQTT_PORT : (p.isNull() ? 1883 : p.as<int>());
   if (def) storeClearBroker();
   else storeSaveBroker(brokerHost, brokerPort);
-  Serial.printf("BROKER: %s:%u\r\n", brokerHost, brokerPort);
+  Serial.printf("[L3] BROKER: %s:%u\r\n", brokerHost, brokerPort);
   evlogAdd("CFG", "broker %s:%u", brokerHost, brokerPort);
   brokerSwitchAt = millis();
   pushConfig();
@@ -946,7 +952,37 @@ static void backlogToJson(const BacklogRec& r, char* buf, size_t len) {
 //     (backlogPop()) лише тоді, коли mqttPublish() повернув true;
 //   * журнал: на початку серії "BACKLOG: START n=<записів>", коли буфер спорожнів — "BACKLOG: DONE n=<переслано>
 //     t=<мс>ms" і подія журналу "sent n=…"; тоді ж bufferFullReported = false.
+static const uint32_t REPLAY_GAP_MS = 50;      // не частіше 20 записів на секунду
+static const UBaseType_t REPLAY_KEEP_FREE = 4;  // стільки місць у черзі публікації лишаємо відповідям і телеметрії
+
 static void replayBacklog() {
+  static bool running = false;           // серія пересилання почалась (BACKLOG: START уже надруковано)
+  static uint32_t lastSend = 0, startedAt = 0, sentN = 0;
+  if (!backlogCount()) { running = false; return; }
+  if (!mqttOnline() || !synced) return;  // спершу Discovery і стан (HA: SYNC), потім архів
+  uint32_t now = millis();
+  if (now - lastSend < REPLAY_GAP_MS) return;
+  if (mqttQueueSpace() <= REPLAY_KEEP_FREE) return;
+  BacklogRec r;
+  if (!backlogPeek(r)) return;
+  if (!running) {
+    running = true;
+    startedAt = now;
+    sentN = 0;
+    Serial.printf("BACKLOG: START n=%u\r\n", backlogCount());
+  }
+  char buf[256];
+  backlogToJson(r, buf, sizeof(buf));
+  lastSend = now;
+  if (!mqttPublish("backlog", buf, false)) return;   // не прийняли — запис лишається в буфері до наступної спроби
+  backlogPop();                          // прибрати лише те, що справді пішло в чергу публікації
+  sentN++;
+  if (!backlogCount()) {
+    Serial.printf("BACKLOG: DONE n=%lu t=%lums\r\n", (unsigned long)sentN, (unsigned long)(millis() - startedAt));
+    evlogAdd("BUF", "sent n=%lu", (unsigned long)sentN);
+    bufferFullReported = false;          // наступний обрив — знову «буфер заповнено» в журнал
+    running = false;
+  }
 }
 
 // ---------- Відновлення стану з NVS під час старту ----------
@@ -1046,7 +1082,7 @@ static void printStatus() {
 }
 
 static void printNet() {
-  Serial.printf("NET state=%s link=%s ssid=%s ip=%s rssi=%d retries=%lu url=%s\r\n",
+  Serial.printf("[L2] NET state=%s link=%s ssid=%s ip=%s rssi=%d retries=%lu url=%s\r\n",
                 netStateName(), netLinkEnabled() ? "on" : "off", WIFI_SSID, netIp(), netRssi(),
                 (unsigned long)netReconnects(), apiUrl());
 }
@@ -1055,18 +1091,18 @@ static void printTime() {
   struct tm t;
   char buf[48] = "not synchronized";
   if (netLocalTime(t)) strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S %Z (day %j)", &t);
-  Serial.printf("TIME: %s\r\n", buf);
+  Serial.printf("[L2] TIME: %s\r\n", buf);
 }
 
 static void printSensor() {
-  if (sensorValid()) Serial.printf("SENSOR: %s=%.2f %s\r\n", sensorName(), sensorValue(), sensorUnit());
-  else               Serial.printf("SENSOR: %s=- errors=%lu\r\n", sensorName(), (unsigned long)sensorErrors());
+  if (sensorValid()) Serial.printf("[L2] SENSOR: %s=%.2f %s\r\n", sensorName(), sensorValue(), sensorUnit());
+  else               Serial.printf("[L2] SENSOR: %s=- errors=%lu\r\n", sensorName(), (unsigned long)sensorErrors());
 }
 
 static void printMqtt() {
   MqttStats s;
   mqttStats(s);
-  Serial.printf("MQTT state=%s host=%s:%u id=%s qos=%u session=%s keepalive=%d connects=%lu fails=%lu "
+  Serial.printf("[L3] MQTT state=%s host=%s:%u id=%s qos=%u session=%s keepalive=%d connects=%lu fails=%lu "
                 "losses=%lu rx=%lu tx=%lu dropped=%lu backoff=%lums\r\n",
                 mqttStateName(s.state), mqttHost(), mqttPort(), mqttClientId(), mqttSubQos(),
                 mqttCleanSession() ? "clean" : "persistent", MQTT_KEEPALIVE_S,
@@ -1076,7 +1112,7 @@ static void printMqtt() {
 }
 
 static void printFsm() {
-  Serial.printf("FSM scenario=%s state=%s left=%lus safe=%d frozen=%d policy=%d %s=%d commands=\"%s\"\r\n",
+  Serial.printf("[L3] FSM scenario=%s state=%s left=%lus safe=%d frozen=%d policy=%d %s=%d commands=\"%s\"\r\n",
                 fsmScenarioName(), fsmStateName(), (unsigned long)fsmLeftS(), fsmSafe(), fsmFrozen(),
                 LINK_POLICY, fsmParamName(), fsmParam(), fsmCommandList());
 }
@@ -1084,7 +1120,7 @@ static void printFsm() {
 static void printHa() {
   HaStats h;
   haStats(h);
-  Serial.printf("HA prefix=%s ha=%s entities=%u announces=%lu bytes=%lu max=%u t=%lums kit=%d "
+  Serial.printf("[L4] HA prefix=%s ha=%s entities=%u announces=%lu bytes=%lu max=%u t=%lums kit=%d "
                 "screen=%d page=%d lock=%d fetch=%d automation=%d\r\n",
                 haDiscoveryPrefix(), haLinkName(h.ha), h.entities, (unsigned long)h.announces,
                 (unsigned long)h.bytes, h.maxBytes, (unsigned long)h.tookMs, HA_KIT,
@@ -1095,7 +1131,7 @@ static void printDiag() {
   HeapInfo h;
   healthHeap(h);
   TaskHandle_t web = xTaskGetHandle("async_tcp");   // робота №5: задача веб-сервера (бібліотека AsyncTCP)
-  Serial.printf("DIAG uptime=%lus reset=%s heap=%lu heapMin=%lu maxBlock=%lu loopStack=%u btnStack=%u "
+  Serial.printf("[L3] DIAG uptime=%lus reset=%s heap=%lu heapMin=%lu maxBlock=%lu loopStack=%u btnStack=%u "
                 "fetchStack=%u mqttStack=%u webStack=%u wdt=%ds\r\n",
                 (unsigned long)(uptimeMs() / 1000), healthResetReason(), (unsigned long)h.freeBytes,
                 (unsigned long)h.minFree, (unsigned long)h.maxBlock,
@@ -1205,7 +1241,7 @@ static void handleCommand(char* line) {
   } else if (!strcmp(cmd, "net")) {
     if (arg) {
       netSetLink(!strcasecmp(arg, "on"));
-      Serial.printf("NET: LINK %s\r\n", netLinkEnabled() ? "ON" : "OFF");
+      Serial.printf("[L2] NET: LINK %s\r\n", netLinkEnabled() ? "ON" : "OFF");
     } else {
       printNet();
     }
@@ -1215,14 +1251,14 @@ static void handleCommand(char* line) {
     printSensor();
   } else if (!strcmp(cmd, "fetch")) {
     netFetchNow();
-    Serial.println("API: REQUESTED");
+    Serial.println("[L2] API: REQUESTED");
   } else if (!strcmp(cmd, "page") && arg) {
     screenSetPage(!strcasecmp(arg, "auto") ? -1 : (int8_t)atoi(arg));
-    if (screenPageSetting() > 0) Serial.printf("PAGE: %d\r\n", screenPageSetting());
-    else                         Serial.println("PAGE: AUTO");
+    if (screenPageSetting() > 0) Serial.printf("[L2] PAGE: %d\r\n", screenPageSetting());
+    else                         Serial.println("[L2] PAGE: AUTO");
   } else if (!strcmp(cmd, "screen") && arg) {
     screenSetEnabled(!strcasecmp(arg, "on"));
-    Serial.printf("SCREEN: %s\r\n", screenEnabled() ? "ON" : "OFF");
+    Serial.printf("[L2] SCREEN: %s\r\n", screenEnabled() ? "ON" : "OFF");
   } else if (!strcmp(cmd, "mode") && arg) {
     for (int i = 0; i < 4; i++) {
       if (!strcasecmp(arg, MODE_NAMES[i])) { setMode((Mode)i); return; }
@@ -1245,7 +1281,7 @@ static void handleCommand(char* line) {
     d["port"] = port;
     char buf[96];
     serializeJson(d, buf, sizeof(buf));
-    if (!brokerApply(buf, err, sizeof(err))) Serial.printf("BROKER: ERROR %s\r\n", err);
+    if (!brokerApply(buf, err, sizeof(err))) Serial.printf("[L3] BROKER: ERROR %s\r\n", err);
   } else if (!strcmp(cmd, "fsm")) {
     if (arg) fsmText(arg, err, sizeof(err));
     else printFsm();
@@ -1257,7 +1293,7 @@ static void handleCommand(char* line) {
       configToJson(d);
       char buf[160];
       serializeJson(d, buf, sizeof(buf));
-      Serial.printf("CONFIG %s\r\n", buf);
+      Serial.printf("[L3] CONFIG %s\r\n", buf);
     }
   } else if (!strcmp(cmd, "press") && arg) {    // робота №4: жест без кнопки — для перевірки автоматизацій
     if (!strcmp(arg, "click"))       onGesture(Gesture::CLICK);
@@ -1294,7 +1330,7 @@ static void handleCommand(char* line) {
   } else if (!strcmp(cmd, "hang")) {
     healthHang();
   } else if (!strcmp(cmd, "restart")) {
-    Serial.println("RESTART");
+    Serial.println("[L3] RESTART");
     evlogAdd("SYS", "restart (serial)");
     mqttPublish("status", "offline", true);
     restartAt = millis();
@@ -1334,13 +1370,15 @@ void setup() {
   Serial.printf("Плата: %s (%s) | чип: %s rev %d | ядро Arduino %d.%d.%d\r\n", BOARD_NAME, BUILD_TARGET,
                 ESP.getChipModel(), ESP.getChipRevision(),
                 ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR, ESP_ARDUINO_VERSION_PATCH);
-  Serial.printf("Варіант: дисплей %d, датчик %d, джерело %d (період %d с), помилка %d\r\n",
+  Serial.printf("[L1] Варіант: схема жестів %d, патерн %d, ШІМ %d Гц/%d біт, крива %d\r\n",
+                GESTURE_SCHEME, BLINK_PATTERN, PWM_FREQ_HZ, PWM_RES_BITS, BRIGHT_CURVE);
+  Serial.printf("[L2] Варіант: дисплей %d, датчик %d, джерело %d (період %d с), помилка %d\r\n",
                 DISPLAY_TYPE, SENSOR_TYPE, API_SOURCE, API_PERIOD_S, FAIL_POLICY);
-  Serial.printf("Варіант: сценарій %d, доставка %d, політика %d, параметр %d, телеметрія %d с\r\n",
+  Serial.printf("[L3] Варіант: сценарій %d, доставка %d, політика %d, параметр %d, телеметрія %d с\r\n",
                 SCENARIO, DELIVERY, LINK_POLICY, EXTRA_PARAM, TELEMETRY_S);
-  Serial.printf("Варіант: набір сутностей %d, автоматизація %d, Discovery %s\r\n", HA_KIT, AUTOMATION,
+  Serial.printf("[L4] Варіант: набір сутностей %d, автоматизація %d, Discovery %s\r\n", HA_KIT, AUTOMATION,
                 haDiscoveryPrefix());
-  Serial.printf("Варіант: живі оновлення %d, журнал %d, віджет %d, буфер %d × %d\r\n", LIVE_MODE, EVLOG_FORMAT,
+  Serial.printf("[L5] Варіант: живі оновлення %d, журнал %d, віджет %d, буфер %d × %d\r\n", LIVE_MODE, EVLOG_FORMAT,
                 WEB_WIDGET, BACKLOG_POLICY, BACKLOG_SIZE);
   netSetTimezone();                      // робота №5: місцевий час у журналі — з першої події
   healthBegin();                         // першим: причина скидання і сторожовий таймер
@@ -1356,11 +1394,11 @@ void setup() {
   buttonBegin();
 
   bool screenOk = screenBegin();
-  Serial.printf("DISPLAY: %s %s\r\n", screenPart(), screenOk ? "OK" : "FAIL");
+  Serial.printf("[L2] DISPLAY: %s %s\r\n", screenPart(), screenOk ? "OK" : "FAIL");
   sensorBegin();
-  Serial.printf("SENSOR: %s %s (%s, %s)\r\n", sensorPart(), "init", sensorName(), sensorUnit());
+  Serial.printf("[L2] SENSOR: %s %s (%s, %s)\r\n", sensorPart(), "init", sensorName(), sensorUnit());
   netBegin();
-  Serial.printf("API: %s <%s>\r\n", apiName(), apiUrl());
+  Serial.printf("[L2] API: %s <%s>\r\n", apiName(), apiUrl());
   restoreFromStore();                    // робота №5: конфігурація і брокер з NVS — до запуску задачі mqtt
   backlogBegin();
   fsmBegin();
@@ -1396,8 +1434,8 @@ static void reportSensor() {
   if (sensorValid() != wasValid || now - lastLog >= SENSOR_LOG_MS) {
     wasValid = sensorValid();
     lastLog = now;
-    if (wasValid) Serial.printf("SENSOR: %s=%.2f %s\r\n", sensorName(), sensorValue(), sensorUnit());
-    else          Serial.printf("SENSOR: %s=- errors=%lu\r\n", sensorName(), (unsigned long)sensorErrors());
+    if (wasValid) Serial.printf("[L2] SENSOR: %s=%.2f %s\r\n", sensorName(), sensorValue(), sensorUnit());
+    else          Serial.printf("[L2] SENSOR: %s=- errors=%lu\r\n", sensorName(), (unsigned long)sensorErrors());
   }
 }
 
@@ -1406,9 +1444,9 @@ static void reportApi() {
   ApiResult a;
   if (!netApi(a) || a.seq == lastSeq) return;   // нових результатів немає
   lastSeq = a.seq;
-  if (a.ok) Serial.printf("API: OK %s=%.4f %s http=%d t=%lums\r\n", apiName(), a.value, apiUnit(),
+  if (a.ok) Serial.printf("[L2] API: OK %s=%.4f %s http=%d t=%lums\r\n", apiName(), a.value, apiUnit(),
                           a.httpCode, (unsigned long)a.durationMs);
-  else      Serial.printf("API: FAIL http=%d err=%s t=%lums\r\n", a.httpCode, a.error,
+  else      Serial.printf("[L2] API: FAIL http=%d err=%s t=%lums\r\n", a.httpCode, a.error,
                           (unsigned long)a.durationMs);
 }
 

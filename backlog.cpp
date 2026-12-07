@@ -27,15 +27,35 @@ void backlogBegin() {
 }
 
 bool backlogPush(const BacklogRec& r) {
+#if BACKLOG_POLICY == 2
+  if (stride > 1 && ++offered % stride) {       // після проріджування — лише кожен stride-й запис
+    st.dropped++;
+    return false;
+  }
+#endif
   if (count == BACKLOG_SIZE) {
     // TODO (Л5, завдання 6): заповнений буфер — за політикою варіанта (табл. 5.11, п. 5.1.9 методички):
     //   політика 1 — витіснити найстаріший (st.dropped++, count--), і новий запис стане на його місце;
     //   політика 2 — проріджування: залишити 0-й, 2-й, 4-й … записи (ущільнювати від найстарішого:
     //                k-й збережений бере 2k-й), подвоїти stride і надалі приймати кожен stride-й запис;
     //                рядок "BUFFER: DECIMATE kept=<n> stride=<k>" і подія журналу.
-    //   Заглушка: новий запис не приймається.
+#if BACKLOG_POLICY == 1
+    count--;                                    // найстаріший витіснено, новий стане на місце head
     st.dropped++;
-    return false;
+#else
+    static BacklogRec tmp[(BACKLOG_SIZE + 1) / 2];
+    uint16_t kept = (count + 1) / 2;
+    for (uint16_t k = 0; k < kept; k++) tmp[k] = at(2 * k);   // 0-й, 2-й, 4-й … від найстарішого
+    for (uint16_t k = 0; k < kept; k++) ram[k] = tmp[k];
+    st.dropped += count - kept;
+    head = kept % BACKLOG_SIZE;
+    count = kept;
+    stride *= 2;
+    offered = 0;
+    st.stride = stride;
+    Serial.printf("BUFFER: DECIMATE kept=%u stride=%u\n", kept, stride);
+    evlogAdd("BUF", "decimate kept=%u stride=%u", kept, stride);
+#endif
   }
   ram[head] = r;
   head = (head + 1) % BACKLOG_SIZE;
@@ -87,12 +107,27 @@ bool backlogPush(const BacklogRec& r) {
   // TODO (Л5, завдання 6): заповнений буфер — за політикою варіанта (табл. 5.11):
   //   політика 3 — нове витісняє найстаріше: ring.push(&r, true) (st.dropped++, якщо буфер був повний);
   //   політика 4 — перші записи обриву цінніші: у повний буфер нове не приймається (st.dropped++, false).
-  //   Заглушка: у повний буфер нове не потрапляє.
+#if BACKLOG_POLICY == 3
+  evlogLock();                                  // той самий м'ютекс, що й для журналу: одна флеш-пам'ять
+  bool wasFull = ring.count() == ring.capacity();
+  bool ok = ring.push(&r, true);                // повний — затерти найстаріший
+  evlogUnlock();
+  if (ok) st.pushed++;
+  if (!ok || wasFull) st.dropped++;
+  return ok;
+#else
+  // Політика 4: у повний буфер нове не приймається — на флеш-пам'яті лишається початок обриву.
+  // Перевіряємо до будь-якого звертання до файлу: відмова нічого не пише і не стирає.
+  if (ring.count() >= ring.capacity()) {
+    st.dropped++;
+    return false;
+  }
   evlogLock();                                  // той самий м'ютекс, що й для журналу: одна флеш-пам'ять
   bool ok = ring.push(&r, false);
   evlogUnlock();
   if (ok) st.pushed++; else st.dropped++;
   return ok;
+#endif
 }
 
 bool backlogPeek(BacklogRec& r) {

@@ -308,6 +308,22 @@ R"PTIR(// ---------- Віджет 2: лічильники ресурсу -------
 R"PTIR(// ---------- Віджет 3: історія запусків ----------
 // TODO (Л5, завдання 7): widgetInit() — GET /api/boots і рядки таблиці #boots: номер, час (або «—»), причина.
 //   Таблицю спершу очистити: widgetInit() викликається й після кожного перепідключення.
+let bootsVer = null;
+async function widgetInit() {
+  const rows = await rest('GET', '/api/boots');
+  const tb = $('boots'); tb.textContent = '';
+  for (const b of rows) {
+    const tr = el('tr');
+    tr.append(el('td', {}, b.boot), el('td', {}, b.time || '—'), el('td', {}, b.reason));
+    tb.append(tr);
+  }
+}
+// Пристрій перезапустився або дописав час запуску — перечитати таблицю (SSE після перезапуску не робить refresh()).
+function widgetState(w) {
+  if (w.ver === undefined) return;
+  if (bootsVer !== null && w.ver !== bootsVer) widgetInit().catch(e => toast('Віджет: ' + e.message, true));
+  bootsVer = w.ver;
+}
 )PTIR"
 #elif WEB_WIDGET == 4
 R"PTIR(// ---------- Віджет 4: файли ----------

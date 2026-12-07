@@ -27,13 +27,13 @@ const char* healthResetReason() {
 }
 
 void healthBegin() {
-  Serial.printf("BOOT: reason=%s\r\n", healthResetReason());
+  Serial.printf("[L3] BOOT: reason=%s\r\n", healthResetReason());
   // TODO (Л3, завдання 7): сторожовий таймер задач (п. 3.1.11 методички).
   //   Ядро вже створило TWDT (5 с, з перезапуском), але за жодною задачею він не стежить.
   //   1) esp_task_wdt_reconfigure() з тайм-аутом WDT_TIMEOUT_S, trigger_panic = true
   //      і idle_core_mask = 1 (стежити й за задачею простою);
   //   2) esp_task_wdt_add(nullptr) — підписати задачу loopTask (у ній виконуються setup() і loop());
-  //   3) журнал "WDT: ON timeout=<с>s".
+  //   3) журнал "[L3] WDT: ON timeout=<с>s".
   //   Не забудьте підписати й задачу mqtt (mqtt.cpp) і скидати таймер у healthFeed().
   esp_task_wdt_config_t config = {
     .timeout_ms = WDT_TIMEOUT_S * 1000,
@@ -42,7 +42,7 @@ void healthBegin() {
   };
   esp_task_wdt_reconfigure(&config);
   esp_task_wdt_add(nullptr);
-  Serial.printf("WDT: ON timeout=%ds\r\n", WDT_TIMEOUT_S);
+  Serial.printf("[L3] WDT: ON timeout=%ds\r\n", WDT_TIMEOUT_S);
 }
 
 // TODO (Л3, завдання 7): «я живий» — скинути сторожовий таймер поточної задачі.
@@ -60,16 +60,16 @@ void healthCheckHeap() {
   uint32_t f = ESP.getFreeHeap();
   if (!heapLow && f < HEAP_WARN_BYTES) {
     heapLow = true;
-    Serial.printf("HEAP: LOW free=%lu min=%lu\r\n", (unsigned long)f, (unsigned long)ESP.getMinFreeHeap());
+    Serial.printf("[L3] HEAP: LOW free=%lu min=%lu\r\n", (unsigned long)f, (unsigned long)ESP.getMinFreeHeap());
     evlogAdd("SYS", "heap low free=%lu", (unsigned long)f);   // робота №5
   } else if (heapLow && f > HEAP_OK_BYTES) {
     heapLow = false;
-    Serial.printf("HEAP: OK free=%lu\r\n", (unsigned long)f);
+    Serial.printf("[L3] HEAP: OK free=%lu\r\n", (unsigned long)f);
   }
 }
 
 void healthHang() {
-  Serial.println("HANG: loop stopped");
+  Serial.println("[L3] HANG: loop stopped");
   // Імітація «завислої» програми: цикл чекає на те, що ніколи не станеться.
   // delay() віддає процесор, тож інші задачі (кнопка, MQTT) працюють далі —
   // але loop() більше не скидає сторожовий таймер.

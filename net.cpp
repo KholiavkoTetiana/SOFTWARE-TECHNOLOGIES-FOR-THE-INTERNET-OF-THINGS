@@ -176,10 +176,10 @@ void netBegin() {
 }
 
 // TODO (Л2, завдання 2): повний автомат підключення до Wi-Fi (п. 2.1.1 методички).
-//   IDLE       -> WiFi.begin(), журнал "WIFI: CONNECTING ssid=…", далі CONNECTING
-//   CONNECTING -> підключилися: запам'ятати IP, запустити configTzTime(), журнал "WIFI: OK …",
-//                 дозволити перший запит; минув CONNECT_TIMEOUT_MS: "WIFI: FAIL timeout" -> WAITING
-//   ONLINE     -> зв'язок зник: reconnects++, "WIFI: LOST n=…" -> WAITING
+//   IDLE       -> WiFi.begin(), журнал "[L2] WIFI: CONNECTING ssid=…", далі CONNECTING
+//   CONNECTING -> підключилися: запам'ятати IP, запустити configTzTime(), журнал "[L2] WIFI: OK …",
+//                 дозволити перший запит; минув CONNECT_TIMEOUT_MS: "[L2] WIFI: FAIL timeout" -> WAITING
+//   ONLINE     -> зв'язок зник: reconnects++, "[L2] WIFI: LOST n=…" -> WAITING
 //   WAITING    -> минув RETRY_WAIT_MS -> IDLE (нова спроба)
 // TODO (Л2, завдання 3): у стані ONLINE визначити момент, коли годинник пішов (без блокування!),
 //   виставити timeOk і надрукувати рядок "TIME: <РРРР-ММ-ДД ГГ:ХХ:СС ПОЯС>".
@@ -191,7 +191,7 @@ void netUpdate(uint32_t now) {
       WiFi.begin(WIFI_SSID, WIFI_PASS);
       state = NetState::CONNECTING;
       stateSince = now;
-      Serial.printf("WIFI: CONNECTING ssid=%s\r\n", WIFI_SSID);
+      Serial.printf("[L2] WIFI: CONNECTING ssid=%s\r\n", WIFI_SSID);
       break;
 
     case NetState::CONNECTING:
@@ -200,7 +200,7 @@ void netUpdate(uint32_t now) {
         strncpy(ipText, WiFi.localIP().toString().c_str(), sizeof(ipText) - 1);
         state = NetState::ONLINE;
         stateSince = now;
-        Serial.printf("WIFI: OK ip=%s rssi=%d ch=%d t=%lums\r\n", ipText, WiFi.RSSI(),
+        Serial.printf("[L2] WIFI: OK ip=%s rssi=%d ch=%d t=%lums\r\n", ipText, WiFi.RSSI(),
                       WiFi.channel(), (unsigned long)took);
         configTzTime(TZ_KYIV, NTP_1, NTP_2);
         ntpStarted = true;
@@ -215,7 +215,7 @@ void netUpdate(uint32_t now) {
         WiFi.disconnect();
         state = NetState::WAITING;
         stateSince = now;
-        Serial.println("WIFI: FAIL timeout");
+        Serial.println("[L2] WIFI: FAIL timeout");
       }
       break;
 
@@ -225,7 +225,8 @@ void netUpdate(uint32_t now) {
         state = NetState::WAITING;
         stateSince = now;
         timeOk = false;
-        Serial.printf("WIFI: LOST n=%lu\r\n", (unsigned long)reconnects);
+        Serial.printf("[L2] WIFI: LOST n=%lu\r\n", (unsigned long)reconnects);
+        evlogAdd("NET", "wifi lost n=%lu", (unsigned long)reconnects);   // робота №5
         break;
       }
 
@@ -237,7 +238,8 @@ void netUpdate(uint32_t now) {
           localtime_r(&tnow, &t);
           char buf[32];
           strftime(buf, sizeof(buf), "TIME: %Y-%m-%d %H:%M:%S %Z", &t);
-          Serial.printf("%s t=%lums\r\n", buf, (unsigned long)(now - ntpStartedAt));
+          Serial.printf("[L2] %s t=%lums\r\n", buf, (unsigned long)(now - ntpStartedAt));
+          evlogAdd("NET", "time synced");    // робота №5: від цієї події журнал має справжній час
         }
       }
 
